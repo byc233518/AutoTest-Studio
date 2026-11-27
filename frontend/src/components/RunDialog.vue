@@ -15,7 +15,7 @@
       <template v-if="step === 0">
         <el-form label-position="top" class="config-grid">
           <el-form-item :label="t('runDialog.executionEnvironment')">
-            <el-select v-model="form.environment" @change="loadPreflight">
+            <el-select :model-value="form.environment" :placeholder="t('app.noEnvironment')" disabled>
               <el-option v-for="env in store.environments" :key="env.key" :label="env.name" :value="env.key" />
             </el-select>
           </el-form-item>
@@ -25,6 +25,9 @@
               <el-radio-button value="headed">{{ t('executionMode.headedFull') }}</el-radio-button>
               <el-radio-button value="headless">{{ t('executionMode.headlessFull') }}</el-radio-button>
             </el-radio-group>
+          </el-form-item>
+          <el-form-item :label="t('runDialog.startDelayLabel')">
+            <el-input-number v-model="form.startDelaySeconds" :min="0" :max="3600" :precision="0" :value-on-clear="0" />
           </el-form-item>
         </el-form>
         <div class="preflight">
@@ -62,7 +65,15 @@
             <el-empty v-if="!datasets.length" :description="t('runDialog.historyEmpty')" />
           </el-tab-pane>
           <el-tab-pane :label="t('runDialog.tabUpload')" name="upload">
-            <el-input v-model="form.dataName" :placeholder="t('scenarioDrawer.datasetName')" />
+            <div class="data-toolbar upload-toolbar">
+              <el-input v-model="form.dataName" :placeholder="t('scenarioDrawer.datasetName')" />
+              <el-button
+                tag="a"
+                :href="`/api/scenarios/${encodeURIComponent(scenario.key)}/template.xlsx`"
+                download
+                :icon="Download"
+              >{{ t('scenarioDrawer.downloadTemplate') }}</el-button>
+            </div>
             <el-upload drag :auto-upload="false" :limit="1" accept=".json,.csv,.xlsx" :on-change="(file) => (uploadFile = file.raw)">
               <el-icon class="el-icon--upload"><UploadFilled /></el-icon>
               <div>{{ t('runDialog.uploadHint') }}</div>
@@ -100,6 +111,9 @@
           <el-descriptions-item :label="t('common.environment')">{{ environmentName }}</el-descriptions-item>
           <el-descriptions-item :label="t('runDialog.executionLocation')">{{ t('runDialog.localMachine') }}</el-descriptions-item>
           <el-descriptions-item :label="t('common.mode')">{{ modeLabel }}</el-descriptions-item>
+          <el-descriptions-item :label="t('runDialog.startDelay')">
+            {{ form.startDelaySeconds ? t('runDialog.startDelayDuration', { seconds: form.startDelaySeconds }) : t('runDialog.startImmediately') }}
+          </el-descriptions-item>
           <el-descriptions-item :label="t('runDialog.dataSource')">{{ requiresDataset ? sourceLabel : t('runDialog.noTestData') }}</el-descriptions-item>
         </el-descriptions>
         <el-alert
@@ -113,8 +127,8 @@
     <template #footer>
       <el-button @click="visible = false">{{ t('common.cancel') }}</el-button>
       <el-button v-if="step" @click="back">{{ t('common.back') }}</el-button>
-      <el-button v-if="step < confirmStep" type="primary" :disabled="step === 0 && blockingChecks.length > 0" @click="next">{{ t('common.next') }}</el-button>
-      <el-button v-else type="primary" :loading="loading" @click="run">{{ t('runDialog.startRun') }}</el-button>
+      <el-button v-if="step < confirmStep" type="primary" :disabled="!form.environment || (step === 0 && blockingChecks.length > 0)" @click="next">{{ t('common.next') }}</el-button>
+      <el-button v-else type="primary" :disabled="!form.environment" :loading="loading" @click="run">{{ t('runDialog.startRun') }}</el-button>
     </template>
   </el-dialog>
 </template>
@@ -122,7 +136,7 @@
 <script setup>
 import { computed, ref } from 'vue';
 import { ElMessage } from 'element-plus';
-import { CircleCheck, Warning, UploadFilled } from '@element-plus/icons-vue';
+import { CircleCheck, Download, Warning, UploadFilled } from '@element-plus/icons-vue';
 import { api } from '../api';
 import { usePlatformStore } from '../stores/platform';
 import { useI18n } from '../i18n';
@@ -143,6 +157,7 @@ const form = ref({
   environment: '',
   executionLocation: 'server',
   executionMode: 'ui',
+  startDelaySeconds: 0,
   datasetId: '',
   dataName: ''
 });
@@ -174,9 +189,6 @@ function formatDatasetLabel(item) {
 function blank() {
   return Object.fromEntries(columns.value.map((column) => [column, scenario.value?.dataSchema?.example?.[column] || '']));
 }
-function projectDefaultEnvironment() {
-  return store.environments.find((item) => item.isDefault)?.key || store.environments[0]?.key || '';
-}
 function addRow() {
   rows.value.push(blank());
 }
@@ -184,17 +196,17 @@ function removeRow(index) {
   if (rows.value.length === 1) return ElMessage.warning(t('runDialog.keepOneRow'));
   rows.value.splice(index, 1);
 }
-async function loadPreflight() {
-  preflight.value = await api(`/api/scenarios/${scenario.value.key}/preflight?environment=${encodeURIComponent(form.value.environment)}`);
-}
 async function open(item) {
+  const environment = store.activeEnvironmentKey;
+  if (!environment) return ElMessage.warning(t('app.noEnvironment'));
   scenario.value = item;
   step.value = 0;
   uploadFile.value = null;
   form.value = {
-    environment: projectDefaultEnvironment(),
+    environment,
     executionLocation: 'server',
     executionMode: 'ui',
+    startDelaySeconds: 0,
     datasetId: '',
     dataName: `${item.name}${t('common.sampleSuffix')}`
   };
@@ -202,8 +214,9 @@ async function open(item) {
   try {
     [datasets.value, preflight.value] = await Promise.all([
       api(`/api/scenarios/${item.key}/datasets`),
-      api(`/api/scenarios/${item.key}/preflight?environment=${encodeURIComponent(form.value.environment)}`)
+      api(`/api/scenarios/${item.key}/preflight?environment=${encodeURIComponent(environment)}`)
     ]);
+    if (environment !== store.activeEnvironmentKey) return ElMessage.warning(t('runDialog.environmentChanged'));
     form.value.datasetId = datasets.value[0]?.id || '';
     source.value = datasets.value.length ? 'history' : 'manual';
     rows.value = [blank()];
@@ -266,18 +279,24 @@ async function createDataset() {
   return (await api(`/api/scenarios/${scenario.value.key}/datasets`, { method: 'POST', body })).id;
 }
 async function run() {
+  const environment = form.value.environment;
+  if (!environment || environment !== store.activeEnvironmentKey) {
+    return ElMessage.warning(t('runDialog.environmentChanged'));
+  }
   loading.value = true;
   try {
     validateData();
     const id = requiresDataset.value ? await createDataset() : '';
+    if (environment !== store.activeEnvironmentKey) return ElMessage.warning(t('runDialog.environmentChanged'));
     const result = await api('/api/runs', {
       method: 'POST',
       body: JSON.stringify({
         scenarioId: scenario.value.id,
         ...(id ? { datasetId: id } : {}),
-        environment: form.value.environment,
+        environment,
         executionLocation: 'server',
-        executionMode: form.value.executionMode
+        executionMode: form.value.executionMode,
+        startDelaySeconds: form.value.startDelaySeconds
       })
     });
     visible.value = false;
@@ -291,3 +310,8 @@ async function run() {
 }
 defineExpose({ open });
 </script>
+
+<style scoped>
+.upload-toolbar { flex-wrap: wrap; }
+.upload-toolbar .el-input { min-width: min(180px, 100%); }
+</style>

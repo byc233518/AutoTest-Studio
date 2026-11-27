@@ -92,11 +92,11 @@
               <span>{{ t('plans.batchRunHint') }}</span>
             </div>
             <el-select
-              v-model="runConfig.environment"
+              :model-value="store.activeEnvironmentKey"
               class="environment-select"
               :aria-label="t('plans.executionEnvironmentAria')"
-              :placeholder="t('common.selectEnvironment')"
-              filterable
+              :placeholder="t('app.noEnvironment')"
+              disabled
             >
               <el-option
                 v-for="environment in environments"
@@ -114,7 +114,7 @@
               type="primary"
               :icon="VideoPlay"
               :loading="startingRun"
-              :disabled="!selectedPlan.items.length || !runConfig.environment || isActiveStatus(currentRun?.status)"
+              :disabled="!selectedPlan.items.length || !store.activeEnvironmentKey || isActiveStatus(currentRun?.status)"
               @click="startBatch"
             >
               {{ t('plans.startBatch') }}
@@ -503,11 +503,13 @@ import {
 } from '@element-plus/icons-vue';
 import { api } from '../api';
 import { useI18n } from '../i18n';
+import { usePlatformStore } from '../stores/platform';
 
 const { t, locale } = useI18n();
+const store = usePlatformStore();
 const plans = ref([]);
 const scenarios = ref([]);
-const environments = ref([]);
+const environments = computed(() => store.environments);
 const selectedPlanId = ref('');
 const planKeyword = ref('');
 const initialLoading = ref(true);
@@ -522,7 +524,7 @@ const reportHtml = ref('');
 const reportFormat = ref('markdown');
 const reportLoading = ref(false);
 const reportSource = ref('');
-const runConfig = reactive({ environment: '', executionMode: 'headless' });
+const runConfig = reactive({ executionMode: 'headless' });
 
 const editorVisible = ref(false);
 const editingPlanId = ref('');
@@ -627,7 +629,7 @@ async function loadInitialData() {
     ]);
     plans.value = unwrapList(planPayload, ['plans', 'testPlans']).map(normalizePlan);
     scenarios.value = unwrapList(scenarioPayload, ['scenarios']);
-    environments.value = unwrapList(environmentPayload, ['environments']);
+    store.environments = unwrapList(environmentPayload, ['environments']);
     for (const key of Object.keys(latestRunByPlan)) delete latestRunByPlan[key];
     for (const run of unwrapList(runPayload, ['runs', 'testPlanRuns'])) {
       if (run.testPlanId && !latestRunByPlan[run.testPlanId]) latestRunByPlan[run.testPlanId] = run;
@@ -664,7 +666,6 @@ async function selectPlan(planId) {
   reportSource.value = '';
   const plan = plans.value.find((item) => item.id === planId);
   if (!plan) return;
-  runConfig.environment = plan.environment || defaultEnvironment();
   runConfig.executionMode = plan.executionMode || 'headless';
   await ensureDatasetsLoaded(plan.items.map((item) => item.scenarioId));
   await loadLatestPlanRun(plan).catch((error) => {
@@ -1017,7 +1018,8 @@ function buildCaseTree(source) {
 }
 
 async function startBatch() {
-  if (!selectedPlan.value) return;
+  const environment = store.activeEnvironmentKey;
+  if (!selectedPlan.value || !environment) return;
   const notReady = selectedPlan.value.items.filter((item) => !scenarioReady(item.scenarioId));
   if (notReady.length) {
     ElMessage.warning(t('plans.batchNotReady', { count: notReady.length }));
@@ -1028,7 +1030,7 @@ async function startBatch() {
     const result = await api(`/api/test-plans/${encodeURIComponent(selectedPlan.value.id)}/run`, {
       method: 'POST',
       body: JSON.stringify({
-        environment: runConfig.environment,
+        environment,
         executionMode: runConfig.executionMode
       })
     });

@@ -80,12 +80,14 @@
 
 ## 使用桌面客户端
 
-开发环境启动：
+开发环境启动（Electron + 前端热更新）：
 
 ```powershell
 npm install
-npm.cmd run desktop
+npm.cmd run desktop:dev
 ```
+
+首次切换到开发模式前，请完全退出已打开的 AutoTest Studio 窗口。修改 `frontend/` 下的 Vue、CSS 或前端模块后会自动更新；修改 Electron 主进程、preload 或服务端代码后需重启。开发模式仍使用桌面客户端的项目和数据库。按正式模式启动可运行 `npm.cmd run desktop`。
 
 构建 Windows x64 离线安装包：
 

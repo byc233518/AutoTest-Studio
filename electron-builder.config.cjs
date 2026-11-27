@@ -74,6 +74,7 @@ module.exports = {
   files: [
     'package.json',
     'desktop/**/*',
+    '!desktop/dev-renderer.mjs',
     'server/**/*',
     'web-dist/**/*',
     '!**/*.test.*',

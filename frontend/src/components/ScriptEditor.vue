@@ -139,6 +139,10 @@ defineExpose({
 </script>
 
 <style scoped>
+.script-editor-shell {
+  width: 100%;
+  min-width: 0;
+}
 .script-editor-host {
   min-height: 320px;
   border: 1px solid var(--el-border-color);

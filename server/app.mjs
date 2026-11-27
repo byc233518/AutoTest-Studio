@@ -91,6 +91,7 @@ const LEGACY_SCENARIO_KEY_PATTERN = /^legacyMes(?:-+[a-z0-9]+)+$/;
 const ENVIRONMENT_VARIABLE_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const DANGEROUS_VARIABLE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MIGRATION_FILE_ATTEMPTS = 8;
+const MAX_RUN_START_DELAY_SECONDS = 3600;
 const DESKTOP_USER = Object.freeze({
   token: 'desktop-local',
   user_id: 'USR-DESKTOP',
@@ -794,6 +795,7 @@ export async function createApp(options = {}) {
   app.locals.activeChildProcesses = new Set();
   app.locals.shuttingDown = false;
   app.locals.shutdownPromise = null;
+  const pendingRunStarts = new Set();
   const trackTask = (collection, promise) => {
     const task = Promise.resolve(promise);
     collection.add(task);
@@ -821,6 +823,8 @@ export async function createApp(options = {}) {
     if (app.locals.shutdownPromise) return app.locals.shutdownPromise;
     app.locals.shutdownPromise = (async () => {
       app.locals.shuttingDown = true;
+      for (const timer of pendingRunStarts) clearTimeout(timer);
+      pendingRunStarts.clear();
 
       // 先停止录制和 Playwright 子进程，让它们有机会写出最终状态，再关闭数据库。
       for (const processInfo of app.locals.activeRecordingProcesses.values()) {
@@ -1290,13 +1294,13 @@ export async function createApp(options = {}) {
       return jsonError(response, 409, '\u6570\u636e\u51b2\u7a81');
     }
     const patch = { ...(request.body || {}) };
+    if (Object.hasOwn(patch, 'username') || Object.hasOwn(patch, 'password')) {
+      return jsonError(response, 400, '请在全局变量中配置 AUTOTEST_USERNAME 和 AUTOTEST_PASSWORD');
+    }
     if (Object.hasOwn(patch, 'variables')) {
       try {
         patch.variables = normalizeEnvironmentVariables(patch.variables, environmentVariablesObject(existing));
       } catch (error) {
-    if (Object.hasOwn(patch, 'username') || Object.hasOwn(patch, 'password')) {
-      return jsonError(response, 400, '请在全局变量中配置 AUTOTEST_USERNAME 和 AUTOTEST_PASSWORD');
-    }
         return jsonError(response, 400, error.message);
       }
     }
@@ -2089,8 +2093,12 @@ export async function createApp(options = {}) {
         datasetId,
         environment,
         enforceDependencies = false,
-        skipDependencyCheck = false
+        skipDependencyCheck = false,
+        startDelaySeconds = 0
       } = request.body || {};
+      if (!Number.isInteger(startDelaySeconds) || startDelaySeconds < 0 || startDelaySeconds > MAX_RUN_START_DELAY_SECONDS) {
+        return jsonError(response, 400, `启动前等待时间必须是 0 到 ${MAX_RUN_START_DELAY_SECONDS} 之间的整数秒`);
+      }
       let executionMode;
       try {
         executionMode = normalizeExecutionMode(request.body?.executionMode);
@@ -2142,11 +2150,22 @@ export async function createApp(options = {}) {
           error: '客户端已退出，执行任务已取消'
         });
       } else {
-        const task = executeRun(app, run.id);
-        app.locals.trackExecutionTask(task);
-        task.catch((error) => {
-          if (!app.locals.silent) console.error(error);
-        });
+        const startRun = () => {
+          const task = executeRun(app, run.id);
+          app.locals.trackExecutionTask(task);
+          task.catch((error) => {
+            if (!app.locals.silent) console.error(error);
+          });
+        };
+        if (startDelaySeconds > 0) {
+          const timer = setTimeout(() => {
+            pendingRunStarts.delete(timer);
+            startRun();
+          }, startDelaySeconds * 1000);
+          pendingRunStarts.add(timer);
+        } else {
+          startRun();
+        }
       }
     } catch (error) {
       next(error);

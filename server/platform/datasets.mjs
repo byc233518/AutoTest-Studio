@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import readXlsxFile from 'read-excel-file/node';
+import { readSheet } from 'read-excel-file/node';
 
 function normalizeCell(value) {
   return String(value ?? '').trim();
@@ -38,7 +38,7 @@ function parseCsv(raw) {
 export async function parseDatasetFile(filePath, originalName) {
   const ext = path.extname(originalName).toLowerCase();
   if (ext === '.xlsx') {
-    const sheetRows = await readXlsxFile(filePath);
+    const sheetRows = await readSheet(filePath);
     const headers = (sheetRows.shift() || []).map(normalizeCell);
     const rows = sheetRows.map((row) => {
       return Object.fromEntries(headers.map((header, index) => [header, normalizeCell(row[index])]));

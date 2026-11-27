@@ -18,7 +18,7 @@
 
       <el-form v-if="!currentRun" label-position="top" class="run-config-grid">
         <el-form-item :label="t('batchRun.executionEnvironment')" required>
-          <el-select v-model="environment" class="wide" filterable :placeholder="t('batchRun.selectProjectEnvironment')">
+          <el-select :model-value="store.activeEnvironmentKey" class="wide" :placeholder="t('app.noEnvironment')" disabled>
             <el-option
               v-for="item in store.environments"
               :key="item.key || item.id"
@@ -150,7 +150,7 @@
     <template #footer>
       <template v-if="!currentRun">
         <el-button :disabled="starting" @click="visible = false">{{ t('common.cancel') }}</el-button>
-        <el-button type="primary" :loading="starting" :disabled="!environment || !scenarioIds.length" @click="startBatch">
+        <el-button type="primary" :loading="starting" :disabled="!store.activeEnvironmentKey || !scenarioIds.length" @click="startBatch">
           {{ t('batchRun.startBatch') }}
         </el-button>
       </template>
@@ -180,7 +180,6 @@ const loadingDatasets = ref(false);
 const selectedScenarios = ref([]);
 const datasetRows = ref([]);
 const datasetIds = ref({});
-const environment = ref('');
 const executionMode = ref('headless');
 const currentRun = ref(null);
 const refreshing = ref(false);
@@ -224,14 +223,6 @@ const reportEmptyText = computed(() => isActiveStatus(currentRun.value?.status)
   : t('batchRun.reportNone'));
 
 onBeforeUnmount(stopPolling);
-
-function defaultEnvironment() {
-  return store.environments.find((item) => item.isDefault)?.key
-    || store.environments.find((item) => item.isDefault)?.id
-    || store.environments[0]?.key
-    || store.environments[0]?.id
-    || '';
-}
 
 function environmentName(value) {
   return store.environments.find((item) => (item.key || item.id) === value)?.name || value || '-';
@@ -323,7 +314,6 @@ function isExecutableScenario(scenario) {
 async function open(rows) {
   stopPolling();
   selectedScenarios.value = rows.filter(isExecutableScenario);
-  environment.value = defaultEnvironment();
   executionMode.value = 'headless';
   currentRun.value = null;
   reportMarkdown.value = '';
@@ -342,7 +332,6 @@ function close() {
   selectedScenarios.value = [];
   datasetRows.value = [];
   datasetIds.value = {};
-  environment.value = '';
   currentRun.value = null;
   reportMarkdown.value = '';
   reportHtml.value = '';
@@ -378,6 +367,8 @@ function selectedDatasetMapping() {
 }
 
 async function startBatch() {
+  const environment = store.activeEnvironmentKey;
+  if (!environment) return;
   starting.value = true;
   try {
     const result = await api('/api/scenarios/batch/run', {
@@ -385,7 +376,7 @@ async function startBatch() {
       body: JSON.stringify({
         scenarioIds: scenarioIds.value,
         datasetIds: selectedDatasetMapping(),
-        environment: environment.value,
+        environment,
         executionMode: executionMode.value
       })
     });

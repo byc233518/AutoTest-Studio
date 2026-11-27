@@ -86,8 +86,10 @@ export class DesktopHost {
     this.preferencesFile = path.resolve(this.registryDirectory, 'preferences.json');
     this.registry = options.registry || new ProjectRegistry(this.registryDirectory);
     this.resources = options.resources || resolveDesktopPaths();
+    this.useDevRenderer = !app.isPackaged && process.argv.includes('--dev-renderer');
     this.window = null;
     this.localServer = null;
+    this.devRenderer = null;
     this.activeProject = null;
     this.switchOperation = Promise.resolve();
     this.disposed = false;
@@ -149,14 +151,28 @@ export class DesktopHost {
         temporaryDir: layout.temporaryDirectory
       }
     });
+    if (this.useDevRenderer) {
+      const { startDevRenderer } = await import('./dev-renderer.mjs');
+      this.devRenderer = await startDevRenderer(this.resources.workspaceRoot, this.localServer.origin);
+      console.info(`AutoTest Studio dev renderer: ${this.devRenderer.origin}`);
+    }
     this.activeProject = { ...project, name: manifest.name };
     return this.localServer;
   }
 
   async stopProjectServer() {
-    const current = this.localServer;
+    const { localServer, devRenderer } = this;
     this.localServer = null;
-    if (current) await current.close();
+    this.devRenderer = null;
+    try {
+      await devRenderer?.close();
+    } finally {
+      await localServer?.close();
+    }
+  }
+
+  get rendererOrigin() {
+    return this.devRenderer?.origin ?? this.localServer?.origin;
   }
 
   createWindow() {
@@ -193,9 +209,8 @@ export class DesktopHost {
       return { action: 'deny' };
     });
     this.window.webContents.on('will-navigate', (event, url) => {
-      if (!this.localServer) return;
       try {
-        if (new URL(url).origin === this.localServer.origin) return;
+        if (new URL(url).origin === this.rendererOrigin) return;
       } catch {
         // 无效导航由下面统一阻止。
       }
@@ -248,8 +263,8 @@ export class DesktopHost {
   }
 
   async loadActiveProject() {
-    if (!this.window || !this.localServer) return;
-    await this.window.loadURL(this.localServer.origin);
+    const origin = this.rendererOrigin;
+    if (this.window && origin) await this.window.loadURL(origin);
   }
 
   async assertCanSwitchProjects() {
@@ -547,6 +562,7 @@ if (!ownsSingleInstance) {
     })
     .catch((error) => {
       dialog.showErrorBox('AutoTest Studio 启动失败', error?.message || String(error));
+      if (desktopHost) desktopHost.allowClose = true;
       app.quit();
     });
 

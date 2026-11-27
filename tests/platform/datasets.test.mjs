@@ -142,7 +142,7 @@ test('JSON 对象数组可以导入统一表格', async (t) => {
   assert.deepEqual((await preview.json()).rows, rows);
 });
 
-test('可以下载包含当前场景字段和示例行的 Excel 模板', async (t) => {
+test('可以下载包含当前场景字段和示例行的 Excel 模板并重新上传', async (t) => {
   const ctx = await createTestContext(t);
   const cookie = await ctx.loginCookie('tester', 'Tester123!');
 
@@ -153,12 +153,23 @@ test('可以下载包含当前场景字段和示例行的 Excel 模板', async (
   assert.match(response.headers.get('content-type') || '', /spreadsheetml/);
   assert.match(response.headers.get('content-disposition') || '', /sample-form-submit-template\.xlsx/);
 
+  const file = await response.blob();
   const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.load(Buffer.from(await response.arrayBuffer()));
+  await workbook.xlsx.load(Buffer.from(await file.arrayBuffer()));
   const worksheet = workbook.getWorksheet('测试数据');
   assert.deepEqual(worksheet.getRow(1).values.slice(1), ['记录编码', '记录名称', '经办人', '分类', '说明']);
   assert.equal(worksheet.getCell('A2').value, 'AT-001');
   assert.equal(worksheet.getCell('A1').note, '必填字段');
+
+  const form = new FormData();
+  form.append('file', file, 'sample-form-submit-template.xlsx');
+  const upload = await ctx.fetch('/api/scenarios/sample-form-submit/datasets', {
+    method: 'POST', headers: { cookie }, body: form
+  });
+  const dataset = await upload.json();
+  assert.equal(upload.status, 201, JSON.stringify(dataset));
+  assert.equal(dataset.rowCount, 1);
+  assert.equal(dataset.validationStatus, 'valid');
 });
 
 test('创建执行任务时可以选择有头模式和 UI 模式', async (t) => {

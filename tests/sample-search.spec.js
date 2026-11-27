@@ -9,7 +9,7 @@ if (shouldRun('sample-search')) {
     test(testRowTitle('示例 - 查询与筛选', row.关键字, row), async ({ page }) => {
       const query = row.关键字 || 'Playwright';
       await searchBing(page, query);
-      await expect(page.locator('#b_results, #b_content')).toContainText(new RegExp(query, 'i'));
+      await expect(page.locator('#b_results')).toContainText(query, { ignoreCase: true });
     });
   }
 }

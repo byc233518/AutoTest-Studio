@@ -93,7 +93,23 @@
               {{ store.runnerMode === 'mock' ? t('app.runnerMock') : t('app.runnerReady') }}
             </el-tag>
             <PreferenceControls icon-only compact />
-            <span class="user-name">{{ store.user.displayName }}</span>
+            <el-select
+              class="workspace-environment"
+              :model-value="store.activeEnvironmentKey"
+              :aria-label="t('app.activeEnvironment')"
+              :title="store.activeEnvironment?.name || t('app.noEnvironment')"
+              :placeholder="t('app.noEnvironment')"
+              :disabled="!store.environments.length"
+              @update:model-value="store.selectEnvironment"
+            >
+              <template #prefix><el-icon><Location /></el-icon></template>
+              <el-option
+                v-for="environment in store.environments"
+                :key="environment.key"
+                :label="environment.name"
+                :value="environment.key"
+              />
+            </el-select>
             <el-button v-if="!store.desktopMode" class="logout-button" text @click="store.logout">
               <el-icon><SwitchButton /></el-icon>
               <span>{{ t('app.logout') }}</span>

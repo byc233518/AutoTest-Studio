@@ -436,14 +436,28 @@ test('旧数据库存在多个或没有默认环境时启动会修复为一个�
   assert.deepEqual(database.listEnvironments().filter((item) => item.is_default).map((item) => item.key), ['env-b']);
 });
 
-test('执行与录制界面使用项目默认环境而不回退到固定 test key', async () => {
-  const [runDialog, scenarioDrawer] = await Promise.all([
+test('执行环境仅以顶栏选择为准，录制沿用该环境作为初始值', async () => {
+  const [app, store, runDialog, batchDialog, scenarioDrawer, plans] = await Promise.all([
+    readFile('frontend/src/App.vue', 'utf8'),
+    readFile('frontend/src/stores/platform.js', 'utf8'),
     readFile('frontend/src/components/RunDialog.vue', 'utf8'),
-    readFile('frontend/src/components/ScenarioDrawer.vue', 'utf8')
+    readFile('frontend/src/components/ScenarioBatchRunDialog.vue', 'utf8'),
+    readFile('frontend/src/components/ScenarioDrawer.vue', 'utf8'),
+    readFile('frontend/src/views/TestPlansView.vue', 'utf8')
   ]);
-  assert.match(runDialog, /projectDefaultEnvironment\(\)/);
-  assert.doesNotMatch(runDialog, /\|\|'test'/);
-  assert.match(scenarioDrawer, /store\.environments\.find\(\(entry\) => entry\.isDefault\)\?\.key/);
-  assert.match(scenarioDrawer, /store\.environments\[0\]\?\.key \|\| ''/);
-  assert.doesNotMatch(scenarioDrawer, /ref\('test'\)|\|\|'test'/);
+  assert.match(app, /class="workspace-environment"\s+:model-value="store\.activeEnvironmentKey"/);
+  assert.match(app, /@update:model-value="store\.selectEnvironment"/);
+  assert.doesNotMatch(app, /store\.user\.displayName/);
+  assert.match(store, /environments\.value\.find\(\(item\) => item\.isDefault\)\s+\|\| environments\.value\[0\]/);
+  assert.match(runDialog, /<el-select :model-value="form\.environment"[^>]* disabled>/);
+  for (const view of [batchDialog, plans]) {
+    assert.match(view, /<el-select\s+:model-value="store\.activeEnvironmentKey"[^>]*\sdisabled\s*>/);
+  }
+  for (const view of [runDialog, batchDialog, plans]) {
+    assert.match(view, /const environment = store\.activeEnvironmentKey/);
+    assert.match(view, /^\s+environment,$/m);
+  }
+  assert.match(runDialog, /environment=\$\{encodeURIComponent\(environment\)\}/);
+  assert.match(scenarioDrawer, /environment\.value = store\.activeEnvironmentKey/);
+  assert.doesNotMatch(plans, /runConfig\.environment|environmentOverrideKey/);
 });

@@ -405,7 +405,7 @@ async function open(item) {
     await Promise.all([loadDatasets(), loadScript(false)]);
     if (datasets.value.length) await loadDataset(datasets.value[0].id);
     else resetDataRows();
-    environment.value = store.environments.find((entry) => entry.isDefault)?.key || store.environments[0]?.key || '';
+    environment.value = store.activeEnvironmentKey;
     visible.value = true;
   } catch (error) {
     ElMessage.error(error.message);

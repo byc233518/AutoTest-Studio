@@ -10,7 +10,6 @@
         "type": "git",
         "url": "https://github.com/byc233518/AutoTest-Studio.git"
     },
-
     "bugs": {
         "url": "https://github.com/byc233518/AutoTest-Studio/issues"
     },
@@ -29,7 +28,7 @@
         "report": "node node_modules/playwright/cli.js show-report",
         "dev:web": "vite --config vite.config.js",
         "build:web": "vite build --config vite.config.js",
-        "desktop:dev": "npm run build:web && electron . --enable-logging",
+        "desktop:dev": "electron . --dev-renderer --enable-logging",
         "desktop": "npm run build:web && electron .",
         "desktop:package": "npm run build:web && electron-builder --config electron-builder.config.cjs --win nsis --x64"
     },
@@ -63,5 +62,8 @@
     },
     "overrides": {
         "uuid": "11.1.1"
+    },
+    "allowScripts": {
+        "electron@40.9.3": true
     }
 }
