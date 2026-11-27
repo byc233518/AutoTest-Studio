@@ -3,7 +3,7 @@ import { copyFile, cp, mkdir, readdir, readFile, rm, symlink, writeFile } from '
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { buildPlaywrightCliArgs } from './execution-mode.mjs';
-import { environmentVariablesObject } from './environment-context.mjs';
+import { environmentExecutionContext } from './environment-context.mjs';
 import { resolveRuntimePaths } from './runtime-paths.mjs';
 import { resolveScenarioScriptPath } from './scenario-scripts.mjs';
 import { normalizeBrowserChannel, resolveBrowserChannel } from './system-browsers.mjs';
@@ -434,6 +434,7 @@ async function executePlaywright(app, run, scenario, dataset, reportDir) {
   );
   const stagedExecution = await stageScenarioExecution(app.locals.paths, run.id, scenarioScript);
   const { nodeExecutable, browsersPath, electronRunAsNode } = resolveRuntimePaths(app.locals.paths.workspaceRoot);
+  const { username, password, variables } = environmentExecutionContext(environment);
   const env = {
     ...process.env,
     AUTOTEST_RUN_ID: run.id,
@@ -449,9 +450,9 @@ async function executePlaywright(app, run, scenario, dataset, reportDir) {
     ...(browsersPath ? { PLAYWRIGHT_BROWSERS_PATH: browsersPath } : {}),
     ...(electronRunAsNode ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
     AUTOTEST_BASE_URL: environment.base_url,
-    AUTOTEST_USERNAME: environment.username,
-    AUTOTEST_PASSWORD: environment.password,
-    AUTOTEST_GLOBAL_VARIABLES: JSON.stringify(environmentVariablesObject(environment)),
+    AUTOTEST_USERNAME: username,
+    AUTOTEST_PASSWORD: password,
+    AUTOTEST_GLOBAL_VARIABLES: JSON.stringify(variables),
     PYTHONIOENCODING: 'utf-8'
   };
   let exitCode;

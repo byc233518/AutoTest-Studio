@@ -144,8 +144,6 @@ export function seedPlatform(database, {
       key: 'test',
       name: '测试环境',
       baseUrl: 'https://www.bing.com',
-      username: '',
-      password: '',
       isDefault: true,
       sort: 1
     },
@@ -154,8 +152,6 @@ export function seedPlatform(database, {
       key: 'staging',
       name: '预发环境',
       baseUrl: 'https://www.bing.com',
-      username: '',
-      password: '',
       isDefault: false,
       sort: 2
     }

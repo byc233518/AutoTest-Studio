@@ -1921,15 +1921,41 @@ function renderEnvironments() {
   const canEdit = state.user.role === 'admin';
   renderShell(`
     <section class="panel settings-panel">
-      <div class="section-heading"><div><h2>环境管理</h2><div class="muted">统一维护被测系统地址和执行账号，执行场景时在弹窗中选择。</div></div></div>
-      ${table(['名称','标识','访问地址','账号','默认环境'], state.environments.map((env) => `<tr><td><strong>${env.name}</strong></td><td>${env.key}</td><td>${env.baseUrl}</td><td>${env.username}</td><td>${env.isDefault ? '是' : '否'}</td></tr>`), { className: 'environments-table-scroll' })}
+      <div class="section-heading"><div><h2>环境管理</h2><div class="muted">维护被测系统地址与全局变量。</div></div></div>
+      ${table(['名称','标识','访问地址','默认环境'], state.environments.map((env) => `<tr><td><strong>${env.name}</strong></td><td>${env.key}</td><td>${env.baseUrl}</td><td>${env.isDefault ? '是' : '否'}</td></tr>`), { className: 'environments-table-scroll' })}
       <form id="environmentForm" class="grid" style="margin-top:18px">
         <h3>新增环境</h3><div class="split"><div class="field"><label>环境名称</label><input name="name" required placeholder="例如：集成测试环境" /></div><div class="field"><label>环境标识</label><input name="key" required placeholder="例如：integration" /></div></div>
-        <div class="field"><label>访问地址</label><input name="baseUrl" required placeholder="http://..." /></div><div class="split"><div class="field"><label>账号</label><input name="username" required /></div><div class="field"><label>密码</label><input name="password" type="password" required /></div></div>
+        <div class="field"><label>访问地址</label><input name="baseUrl" required placeholder="http://..." /></div>
+        <div class="field"><label>全局变量</label><div id="environmentVariables" class="grid"></div><button type="button" id="addEnvironmentVariable">添加变量</button></div>
         <label class="checkbox-field"><input name="isDefault" type="checkbox" value="1" />设为默认环境</label><div><button type="submit" ${canEdit ? '' : 'disabled'}>保存环境</button></div><p class="message">${canEdit ? state.message : '仅管理员可以新增或修改环境，所有用户均可查看和选择。'}</p>
       </form>
     </section>`);
-  document.querySelector('#environmentForm')?.addEventListener('submit', async (event) => { event.preventDefault(); const data = new FormData(event.currentTarget); const body = Object.fromEntries(data); body.isDefault = data.get('isDefault') === '1'; try { await api('/api/environments', { method:'POST', body:JSON.stringify(body) }); state.message='环境已保存'; await loadCatalog(); } catch(error) { state.message=error.message; } renderEnvironments(); });
+  document.querySelector('#addEnvironmentVariable')?.addEventListener('click', () => {
+    const row = document.createElement('div');
+    row.className = 'split';
+    row.innerHTML = '<input name="variableKey" aria-label="变量名" placeholder="变量名" required><input name="variableValue" aria-label="变量值" placeholder="变量值" autocomplete="off">';
+    const [key, value] = row.querySelectorAll('input');
+    key.addEventListener('input', () => {
+      value.type = key.value.trim() === 'AUTOTEST_PASSWORD' ? 'password' : 'text';
+    });
+    document.querySelector('#environmentVariables').append(row);
+    key.focus();
+  });
+  document.querySelector('#environmentForm')?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const values = data.getAll('variableValue');
+    const body = {
+      key: data.get('key'), name: data.get('name'), baseUrl: data.get('baseUrl'), isDefault: data.get('isDefault') === '1',
+      variables: data.getAll('variableKey').map((key, index) => ({ key, value: values[index] }))
+    };
+    try {
+      await api('/api/environments', { method: 'POST', body: JSON.stringify(body) });
+      state.message = '环境已保存';
+      await loadCatalog();
+    } catch (error) { state.message = error.message; }
+    renderEnvironments();
+  });
 }
 
 async function loadLlmSetting() { state.llm = await api('/api/settings/llm'); }

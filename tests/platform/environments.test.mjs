@@ -5,10 +5,11 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { createPlatformDatabase } from '../../server/platform/database.mjs';
+import { environmentExecutionContext } from '../../server/platform/environment-context.mjs';
 import { createRun, executeRun } from '../../server/platform/runner.mjs';
 import { createTestContext } from './helpers/test-context.mjs';
 
-test('环境列表包含两个种子环境且密码脱敏', async (t) => {
+test('种子环境只返回全局变量，没有独立账号密码字段', async (t) => {
   const ctx = await createTestContext(t);
   const cookie = await ctx.loginCookie('tester', 'Tester123!');
 
@@ -20,11 +21,7 @@ test('环境列表包含两个种子环境且密码脱敏', async (t) => {
     body.environments.map((env) => env.key).slice(0, 2),
     ['test', 'staging']
   );
-  assert.equal(body.environments.every((env) => env.password === undefined), true);
-  assert.equal(
-    body.environments.every((env) => env.passwordMasked === '********' || env.passwordMasked === ''),
-    true
-  );
+  assert.equal(body.environments.every((env) => !['username', 'password', 'passwordMasked'].some((key) => Object.hasOwn(env, key))), true);
   assert.equal(body.environments.every((env) => Array.isArray(env.variables)), true);
   assert.deepEqual(body.environments.find((env) => env.key === 'test').variables, []);
   assert.equal(body.environments.find((env) => env.key === 'test').isDefault, true);
@@ -41,8 +38,6 @@ test('任意登录用户都可以创建新环境', async (t) => {
       key: 'dev',
       name: '开发环境',
       baseUrl: 'http://127.0.0.1:3000',
-      username: 'demo',
-      password: 'DevPass123!',
       variables: [
         { key: 'warehouseCode', value: 'WH-DEV-01' },
         { key: 'approvalRequired', value: false }
@@ -53,8 +48,6 @@ test('任意登录用户都可以创建新环境', async (t) => {
   assert.equal(created.status, 201);
   const env = await created.json();
   assert.equal(env.key, 'dev');
-  assert.equal(env.passwordMasked, '********');
-  assert.equal(env.password, undefined);
   assert.deepEqual(env.variables, [
     { key: 'warehouseCode', value: 'WH-DEV-01' },
     { key: 'approvalRequired', value: false }
@@ -80,6 +73,45 @@ test('任意登录用户都可以创建新环境', async (t) => {
   assert.deepEqual((await renamed.json()).variables, [{ key: 'tenantId', value: 'TENANT-A' }]);
 });
 
+test('账号密码通过全局变量维护，保存后密码不回显且可留空保留、更新或删除', async (t) => {
+  const ctx = await createTestContext(t);
+  const cookie = await ctx.loginCookie('tester', 'Tester123!');
+  const headers = { cookie, 'content-type': 'application/json' };
+  const base = { key: 'login-env', name: '登录环境', baseUrl: 'http://127.0.0.1:3000' };
+  const create = (body) => ctx.fetch('/api/environments', { method: 'POST', headers, body: JSON.stringify(body) });
+  assert.equal((await create({ ...base, username: 'old', password: 'old' })).status, 400);
+  assert.equal((await create({ ...base, variables: [{ key: 'AUTOTEST_PASSWORD' }] })).status, 400);
+
+  const username = { key: 'AUTOTEST_USERNAME', value: 'automation-user' };
+  const password = { key: 'AUTOTEST_PASSWORD', value: '  demo-secret  ' };
+  const created = await create({ ...base, variables: [username, password] });
+  assert.equal(created.status, 201);
+  const env = await created.json();
+  const masked = { key: password.key, masked: true };
+  assert.deepEqual(env.variables, [username, masked]);
+  const context = () => environmentExecutionContext(ctx.app.locals.database.getEnvironmentByKey(base.key));
+  assert.deepEqual(context(), {
+    username: username.value, password: password.value,
+    variables: { [username.key]: username.value, [password.key]: password.value }
+  });
+
+  const update = (body) => ctx.fetch(`/api/environments/${env.id}`, { method: 'PUT', headers, body: JSON.stringify(body) });
+  assert.equal((await update({ password: 'legacy-field' })).status, 400);
+  const preserved = await update({ name: '重命名环境', variables: [username, { key: password.key }] });
+  assert.equal(preserved.status, 200);
+  assert.deepEqual((await preserved.json()).variables, [username, masked]);
+  assert.equal(context().password, password.value);
+
+  const listed = await ctx.fetch('/api/environments', { headers });
+  assert.deepEqual((await listed.json()).environments.find((item) => item.id === env.id).variables, [username, masked]);
+  const changed = await update({ variables: [username, { ...password, value: 'new-secret' }] });
+  assert.equal(changed.status, 200);
+  assert.equal(context().password, 'new-secret');
+  assert.equal((await update({ variables: [username] })).status, 200);
+  assert.equal(context().password, '');
+  assert.equal(Object.hasOwn(context().variables, password.key), false);
+});
+
 test('环境全局变量拒绝非法标识、危险键、重名和非标量值', async (t) => {
   const ctx = await createTestContext(t);
   const cookie = await ctx.loginCookie('tester', 'Tester123!');
@@ -102,8 +134,6 @@ test('环境全局变量拒绝非法标识、危险键、重名和非标量值',
           key: `invalid-${label}`,
           name: label,
           baseUrl: 'http://127.0.0.1:3000',
-          username: 'tester',
-          password: 'secret',
           variables
         })
       });
@@ -112,7 +142,7 @@ test('环境全局变量拒绝非法标识、危险键、重名和非标量值',
   }
 });
 
-test('旧数据库环境表自动补充 variables_json 并默认为空数组', async (t) => {
+test('旧数据库环境表自动补充 variables_json 并迁移旧账号密码', async (t) => {
   const rootDir = await mkdtemp(path.join(tmpdir(), 'autotest-env-migration-'));
   const databasePath = path.resolve(rootDir, 'legacy.sqlite');
   const legacy = new DatabaseSync(databasePath);
@@ -132,7 +162,8 @@ test('旧数据库环境表自动补充 variables_json 并默认为空数组', a
     INSERT INTO environments
       (id, key, name, base_url, username, password, is_default, sort, created_at, updated_at)
     VALUES
-      ('ENV-LEGACY', 'legacy', '旧环境', 'http://127.0.0.1', 'tester', 'secret', 1, 1, '2026-01-01', '2026-01-01');
+      ('ENV-LEGACY', 'legacy', '旧环境', 'http://127.0.0.1', 'tester', 'secret', 1, 1, '2026-01-01', '2026-01-01'),
+      ('ENV-EMPTY', 'legacy-empty', '旧空环境', 'http://127.0.0.1', '', '', 0, 2, '2026-01-01', '2026-01-01');
   `);
   legacy.close();
 
@@ -144,7 +175,30 @@ test('旧数据库环境表自动补充 variables_json 并默认为空数组', a
 
   const columns = database.raw.prepare('PRAGMA table_info(environments)').all().map((column) => column.name);
   assert.equal(columns.includes('variables_json'), true);
-  assert.equal(database.getEnvironmentByKey('legacy').variables_json, '[]');
+  const migrated = database.getEnvironmentByKey('legacy');
+  assert.equal(migrated.username, '');
+  assert.equal(migrated.password, '');
+  assert.deepEqual(JSON.parse(migrated.variables_json), [
+    { key: 'AUTOTEST_USERNAME', value: 'tester' }, { key: 'AUTOTEST_PASSWORD', value: 'secret' }
+  ]);
+  assert.equal(database.getEnvironmentByKey('legacy-empty').variables_json, '[]');
+
+  database.raw.prepare('UPDATE environments SET username = ?, password = ?, variables_json = ? WHERE id = ?')
+    .run('legacy-user', 'legacy-password', JSON.stringify([
+      { key: 'tenantId', value: 42 },
+      { key: 'AUTOTEST_USERNAME', value: 'new-user' },
+      { key: 'AUTOTEST_PASSWORD', value: '' }
+    ]), migrated.id);
+  const reopened = createPlatformDatabase(databasePath);
+  try {
+    const row = reopened.getEnvironmentByKey('legacy');
+    assert.equal(row.username, '');
+    assert.equal(row.password, '');
+    assert.deepEqual(environmentExecutionContext(row), {
+      username: 'new-user', password: '',
+      variables: { tenantId: 42, AUTOTEST_USERNAME: 'new-user', AUTOTEST_PASSWORD: '' }
+    });
+  } finally { reopened.close(); }
 });
 
 test('默认环境始终保留且环境改名会同步所有执行引用', async (t) => {
@@ -157,8 +211,6 @@ test('默认环境始终保留且环境改名会同步所有执行引用', async
       key: 'plan-env',
       name: '计划环境',
       baseUrl: 'http://127.0.0.1:3001',
-      username: 'tester',
-      password: 'secret',
       isDefault: true
     })
   });
@@ -255,9 +307,7 @@ test('环境存在排队或运行中的普通执行时禁止删除', async (t) =
     body: JSON.stringify({
       key: 'active-run-env',
       name: '普通执行环境',
-      baseUrl: 'http://127.0.0.1:3002',
-      username: 'tester',
-      password: 'secret'
+      baseUrl: 'http://127.0.0.1:3002'
     })
   });
   assert.equal(created.status, 201);
@@ -296,9 +346,7 @@ test('环境存在排队或运行中的测试计划批次时禁止删除', async
     body: JSON.stringify({
       key: 'active-plan-run-env',
       name: '计划批次环境',
-      baseUrl: 'http://127.0.0.1:3003',
-      username: 'tester',
-      password: 'secret'
+      baseUrl: 'http://127.0.0.1:3003'
     })
   });
   assert.equal(created.status, 201);

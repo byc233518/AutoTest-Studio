@@ -39,11 +39,6 @@
                 <el-form-item :label="t('environments.name')" prop="name"><el-input v-model="form.name" :placeholder="t('environments.namePlaceholder')" maxlength="100" /></el-form-item>
                 <el-form-item :label="t('environments.key')" prop="key"><el-input v-model="form.key" :placeholder="t('environments.keyPlaceholder')" /></el-form-item>
                 <el-form-item :label="t('environments.baseUrl')" prop="baseUrl" class="full-width"><el-input v-model="form.baseUrl" placeholder="http://localhost:8080" /></el-form-item>
-                <el-form-item :label="t('environments.username')" prop="username"><el-input v-model="form.username" autocomplete="username" /></el-form-item>
-                <el-form-item :label="creating ? t('environments.password') : t('environments.updatePassword')" prop="password">
-                  <el-input v-model="form.password" type="password" show-password autocomplete="new-password" :placeholder="creating ? t('environments.passwordPlaceholderCreate') : t('environments.passwordPlaceholderUpdate')" />
-                  <div v-if="!creating" class="field-help">{{ t('environments.passwordHelp') }}</div>
-                </el-form-item>
                 <el-form-item :label="t('environments.isDefault')" prop="isDefault"><el-switch v-model="form.isDefault" :active-text="t('environments.defaultActive')" /></el-form-item>
                 <el-form-item :label="t('environments.sort')" prop="sort"><el-input-number v-model="form.sort" :min="0" :precision="0" controls-position="right" /></el-form-item>
               </div>
@@ -61,12 +56,21 @@
                 <el-table-column :label="t('environments.varName')" min-width="180">
                   <template #default="{ row, $index }">
                     <el-form-item :error="variableErrors[row.id] || ''" class="variable-field">
-                      <el-input v-model="row.key" :aria-label="t('environments.varNameAria', { index: $index + 1 })" :placeholder="t('environments.varNamePlaceholder')" @blur="validateVariables" @input="clearVariableError(row.id)" />
+                      <el-input v-model="row.key" :readonly="row.masked" :aria-label="t('environments.varNameAria', { index: $index + 1 })" :placeholder="t('environments.varNamePlaceholder')" @blur="validateVariables" @input="clearVariableError(row.id)" />
                     </el-form-item>
                   </template>
                 </el-table-column>
                 <el-table-column :label="t('environments.varValue')" min-width="240">
-                  <template #default="{ row, $index }"><el-input v-model="row.value" :aria-label="t('environments.varValueAria', { index: $index + 1 })" :placeholder="t('environments.varValuePlaceholder')" /></template>
+                  <template #default="{ row, $index }">
+                    <el-input
+                      :model-value="String(row.value ?? '')"
+                      :type="row.key.trim() === 'AUTOTEST_PASSWORD' ? 'password' : 'text'"
+                      :autocomplete="row.key.trim() === 'AUTOTEST_PASSWORD' ? 'new-password' : 'off'"
+                      :aria-label="t('environments.varValueAria', { index: $index + 1 })"
+                      :placeholder="t(row.masked ? 'environments.maskedValuePlaceholder' : 'environments.varValuePlaceholder')"
+                      @update:model-value="row.value = $event"
+                    />
+                  </template>
                 </el-table-column>
                 <el-table-column :label="t('common.actions')" width="74" align="center">
                   <template #default="{ row, $index }"><el-button link type="danger" :aria-label="t('environments.varDeleteAria', { index: $index + 1 })" @click="removeVariable(row.id)">{{ t('common.delete') }}</el-button></template>
@@ -106,7 +110,7 @@ const variableLoadError = ref('');
 const variableErrors = ref({});
 const savedSnapshot = ref('');
 const formRef = ref();
-const form = reactive({ name: '', key: '', baseUrl: '', username: '', password: '', isDefault: false, sort: 99, variables: [] });
+const form = reactive({ name: '', key: '', baseUrl: '', isDefault: false, sort: 99, variables: [] });
 let nextVariableId = 0;
 
 const busy = computed(() => saving.value || deleting.value);
@@ -119,15 +123,13 @@ const filteredEnvironments = computed(() => {
 const rules = computed(() => ({
   name: [{ required: true, whitespace: true, message: t('environments.nameRequired'), trigger: 'blur' }],
   key: [{ required: true, whitespace: true, message: t('environments.keyRequired'), trigger: 'blur' }],
-  username: [{ required: true, whitespace: true, message: t('environments.usernameRequired'), trigger: 'blur' }],
   baseUrl: [{ validator: (_rule, value, callback) => {
     try {
       const url = new URL(String(value).trim());
       if (!['http:', 'https:'].includes(url.protocol)) throw new Error();
       callback();
     } catch { callback(new Error(t('environments.urlInvalid'))); }
-  }, trigger: 'blur' }],
-  password: [{ validator: (_rule, value, callback) => callback(creating.value && !value ? new Error(t('environments.passwordRequired')) : undefined), trigger: 'blur' }]
+  }, trigger: 'blur' }]
 }));
 
 function readVariables(environment) {
@@ -138,7 +140,10 @@ function readVariables(environment) {
   if (!Array.isArray(values) || values.some(item => !item || typeof item !== 'object' || !Object.hasOwn(item, 'key'))) {
     throw new Error(t('environments.variablesCorrupt'));
   }
-  return values.map(item => ({ id: ++nextVariableId, key: String(item.key ?? ''), value: typeof item.value === 'object' && item.value !== null ? JSON.stringify(item.value) : String(item.value ?? '') }));
+  return values.map(item => ({
+    id: ++nextVariableId, key: String(item.key ?? ''), masked: item.masked === true,
+    value: item.value && typeof item.value === 'object' ? JSON.stringify(item.value) : item.value === undefined ? '' : item.value
+  }));
 }
 
 function fillForm(environment = {}) {
@@ -150,7 +155,7 @@ function fillForm(environment = {}) {
   catch { variableLoadError.value = t('environments.variablesCorrupt'); }
   Object.assign(form, {
     name: environment.name || '', key: environment.key || '', baseUrl: environment.baseUrl || '',
-    username: environment.username || '', password: '', isDefault: Boolean(environment.isDefault),
+    isDefault: Boolean(environment.isDefault),
     sort: environment.sort ?? 99, variables
   });
   savedSnapshot.value = JSON.stringify(form);
@@ -242,11 +247,12 @@ async function save() {
   }
   error.value = '';
   const payload = {
-    name: form.name.trim(), key: form.key.trim(), baseUrl: form.baseUrl.trim(), username: form.username.trim(),
+    name: form.name.trim(), key: form.key.trim(), baseUrl: form.baseUrl.trim(),
     isDefault: form.isDefault, sort: form.sort ?? 99,
-    variables: form.variables.map(({ key, value }) => ({ key: key.trim(), value }))
+    variables: form.variables.map(({ key, value, masked }) => (
+      masked && value === '' ? { key: key.trim() } : { key: key.trim(), value }
+    ))
   };
-  if (creating.value || form.password !== '') payload.password = form.password;
   try {
     const saved = await api(`/api/environments${creating.value ? '' : `/${encodeURIComponent(selectedId.value)}`}`, { method: creating.value ? 'POST' : 'PUT', body: JSON.stringify(payload) });
     const index = store.environments.findIndex(item => item.id === saved.id);
@@ -290,7 +296,7 @@ async function removeEnvironment() {
 .environment-toolbar, .editor-header, .editor-footer, .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .environment-toolbar { flex: none; }
 .environment-toolbar h2 { margin: 0 0 3px; font-size: 17px; line-height: 24px; }
-.environment-toolbar span, .section-heading span, .field-help, .save-hint, .list-count { color: var(--el-text-color-regular); font-size: 12px; }
+.environment-toolbar span, .section-heading span, .save-hint, .list-count { color: var(--el-text-color-regular); font-size: 12px; }
 .environment-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(220px, 26%) minmax(0, 1fr); gap: 12px; }
 .environment-list, .environment-editor { min-height: 0; min-width: 0; border: 1px solid var(--el-border-color-light); border-radius: 8px; background: var(--el-bg-color); display: flex; flex-direction: column; overflow: hidden; }
 .list-search { padding: 12px; border-bottom: 1px solid var(--el-border-color-lighter); }
@@ -317,7 +323,6 @@ async function removeEnvironment() {
 .environment-fields :deep(.el-form-item) { margin-bottom: 16px; }
 .environment-fields :deep(.el-form-item__label) { padding-bottom: 5px; line-height: 18px; font-size: 13px; }
 .full-width { grid-column: 1 / -1; }
-.field-help { margin-top: 4px; line-height: 18px; }
 .variables-heading { margin-top: 4px; padding-top: 14px; border-top: 1px solid var(--el-border-color-lighter); }
 .variable-count { margin-left: 5px; font-weight: normal; }
 .variables-table { width: 100%; }

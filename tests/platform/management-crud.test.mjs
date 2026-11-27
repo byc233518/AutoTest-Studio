@@ -84,7 +84,7 @@ test('任意登录用户都可以新增、编辑、删除环境，默认环境�
     method: 'POST',
     headers: jsonHeaders(tester),
     body: JSON.stringify({
-      key: 'crud-env', name: 'CRUD 环境', baseUrl: 'http://localhost:3000', username: 'user', password: 'secret'
+      key: 'crud-env', name: 'CRUD 环境', baseUrl: 'http://localhost:3000'
     })
   });
   assert.equal(createdResponse.status, 201);

@@ -402,8 +402,7 @@ test('用例和环境删除墓碑按项目隔离，显式重建同 key 后解除
     key: originalEnvironment.key,
     name: '显式恢复预发环境',
     baseUrl: originalEnvironment.base_url,
-    username: originalEnvironment.username,
-    password: originalEnvironment.password,
+    variables: JSON.parse(originalEnvironment.variables_json),
     isDefault: false,
     sort: originalEnvironment.sort
   });

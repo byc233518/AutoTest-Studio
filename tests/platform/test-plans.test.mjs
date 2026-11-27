@@ -196,9 +196,7 @@ test('启动批次可临时覆盖环境和执行模式且不修改计划默认�
     body: JSON.stringify({
       key: 'uat-override',
       name: 'UAT 临时环境',
-      baseUrl: 'http://127.0.0.1:46070',
-      username: 'staging-user',
-      password: 'staging-password'
+      baseUrl: 'http://127.0.0.1:46070'
     })
   });
   assert.equal(environmentResponse.status, 201);

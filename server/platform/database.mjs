@@ -3,6 +3,7 @@ import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypt
 import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { createProjectPathStore, isWithinProjectRoot } from './project-paths.mjs';
+import { environmentVariablesObject, PASSWORD_VARIABLE, USERNAME_VARIABLE } from './environment-context.mjs';
 
 const SCENARIO_KEY_PATTERN = /^[a-z0-9]+(?:-+[a-z0-9]+)*$/;
 const LEGACY_SCENARIO_KEY_PATTERN = /^legacyMes(?:-+[a-z0-9]+)+$/;
@@ -36,6 +37,33 @@ function repairEnvironmentDefaults(db) {
       UPDATE environments
       SET is_default = CASE WHEN id = ? THEN 1 ELSE 0 END
     `).run(defaultId);
+    db.exec('COMMIT');
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+function migrateEnvironmentCredentials(db) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const rows = db.prepare(`
+      SELECT id, username, password, variables_json FROM environments
+      WHERE username <> '' OR password <> ''
+    `).all();
+    const update = db.prepare("UPDATE environments SET variables_json = ?, username = '', password = '' WHERE id = ?");
+    for (const row of rows) {
+      let variables;
+      try { variables = JSON.parse(row.variables_json); } catch { continue; }
+      if (!Array.isArray(variables)) continue;
+      const configured = environmentVariablesObject({ variables });
+      for (const [key, value] of [[USERNAME_VARIABLE, row.username], [PASSWORD_VARIABLE, row.password]]) {
+        if (value && !Object.hasOwn(configured, key)) {
+          variables.push({ key, value });
+        }
+      }
+      update.run(JSON.stringify(variables), row.id);
+    }
     db.exec('COMMIT');
   } catch (error) {
     if (db.isTransaction) db.exec('ROLLBACK');
@@ -960,8 +988,6 @@ export function createPlatformDatabase(filename, pathOptions = {}) {
           key: env.key,
           name: env.name,
           baseUrl: env.baseUrl,
-          username: env.username,
-          password: env.password,
           variables: env.variables,
           isDefault: Boolean(env.isDefault),
           sort: env.sort ?? 0
@@ -982,14 +1008,12 @@ export function createPlatformDatabase(filename, pathOptions = {}) {
         db.prepare(`
           INSERT INTO environments
           (id, key, name, base_url, username, password, variables_json, is_default, sort, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          VALUES (?, ?, ?, ?, '', '', ?, ?, ?, ?, ?)
         `).run(
           id,
           env.key,
           env.name,
           env.baseUrl,
-          env.username,
-          env.password,
           JSON.stringify(env.variables ?? []),
           isDefault ? 1 : 0,
           env.sort ?? 0,
@@ -1022,8 +1046,6 @@ export function createPlatformDatabase(filename, pathOptions = {}) {
           key: patch.key ?? current.key,
           name: patch.name ?? current.name,
           base_url: patch.baseUrl ?? current.base_url,
-          username: patch.username ?? current.username,
-          password: patch.password ?? current.password,
           variables_json: patch.variables === undefined ? current.variables_json : JSON.stringify(patch.variables),
           is_default: patch.isDefault !== undefined ? (patch.isDefault ? 1 : 0) : current.is_default,
           sort: patch.sort ?? current.sort
@@ -1033,9 +1055,12 @@ export function createPlatformDatabase(filename, pathOptions = {}) {
         }
         db.prepare(`
           UPDATE environments
-          SET key = ?, name = ?, base_url = ?, username = ?, password = ?, variables_json = ?, is_default = ?, sort = ?, updated_at = ?
+          SET key = ?, name = ?, base_url = ?, variables_json = ?, is_default = ?, sort = ?, updated_at = ?
           WHERE id = ?
-        `).run(next.key, next.name, next.base_url, next.username, next.password, next.variables_json, next.is_default, next.sort, now(), id);
+        `).run(next.key, next.name, next.base_url, next.variables_json, next.is_default, next.sort, now(), id);
+        if (patch.variables !== undefined && (current.username || current.password)) {
+          db.prepare("UPDATE environments SET username = '', password = '' WHERE id = ?").run(id);
+        }
         if (next.key !== current.key) {
           db.prepare(`
             INSERT INTO asset_tombstones (asset_type, asset_key, asset_id, deleted_at)
@@ -1508,6 +1533,9 @@ function migrateLegacySchema(db) {
   const environmentColumns = tableColumns(db, 'environments');
   if (environmentColumns.length && !environmentColumns.includes('variables_json')) {
     db.exec("ALTER TABLE environments ADD COLUMN variables_json TEXT NOT NULL DEFAULT '[]'");
+  }
+  if (environmentColumns.includes('username') && environmentColumns.includes('password')) {
+    migrateEnvironmentCredentials(db);
   }
   const testPlanItemColumns = tableColumns(db, 'test_plan_run_items');
   if (testPlanItemColumns.length && !testPlanItemColumns.includes('scenario_name')) {

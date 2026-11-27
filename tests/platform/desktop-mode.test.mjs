@@ -142,9 +142,11 @@ test('桌面项目重启后保留环境、目录和项目脚本修改', async (t
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       baseUrl: 'http://127.0.0.1:49000',
-      username: 'desktop-user',
-      password: 'desktop-secret',
-      variables: [{ key: 'warehouseCode', value: 'WH-DESKTOP' }],
+      variables: [
+        { key: 'warehouseCode', value: 'WH-DESKTOP' },
+        { key: 'AUTOTEST_USERNAME', value: 'desktop-user' },
+        { key: 'AUTOTEST_PASSWORD', value: 'desktop-secret' }
+      ],
       isDefault: true
     })
   });
@@ -171,9 +173,13 @@ test('桌面项目重启后保留环境、目录和项目脚本修改', async (t
   const environments = environmentPayload.environments || environmentPayload;
   const restoredEnvironment = environments.find((item) => item.id === 'ENV-TEST');
   assert.equal(restoredEnvironment.baseUrl, 'http://127.0.0.1:49000');
-  assert.equal(restoredEnvironment.username, 'desktop-user');
-  assert.deepEqual(restoredEnvironment.variables, [{ key: 'warehouseCode', value: 'WH-DESKTOP' }]);
-  assert.equal(handle.app.locals.database.getEnvironmentById('ENV-TEST').password, 'desktop-secret');
+  assert.deepEqual(restoredEnvironment.variables, [
+    { key: 'warehouseCode', value: 'WH-DESKTOP' },
+    { key: 'AUTOTEST_USERNAME', value: 'desktop-user' },
+    { key: 'AUTOTEST_PASSWORD', masked: true }
+  ]);
+  const storedVariables = JSON.parse(handle.app.locals.database.getEnvironmentById('ENV-TEST').variables_json);
+  assert.equal(storedVariables.find((item) => item.key === 'AUTOTEST_PASSWORD').value, 'desktop-secret');
   const restoredScenario = await fetch(`${handle.origin}/api/scenarios/sample-form-submit`).then((response) => response.json());
   assert.equal(restoredScenario.name, '表单回归定制用例');
   assert.equal(restoredScenario.module, '示例/表单/定制');

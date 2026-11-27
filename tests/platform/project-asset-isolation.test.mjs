@@ -60,9 +60,11 @@ test('不同桌面项目的用例、脚本和环境配置物理隔离并可独�
     headers: jsonHeaders,
     body: JSON.stringify({
       baseUrl: 'http://project-a.example.test',
-      username: 'project-a-user',
-      password: 'project-a-secret',
-      variables: [{ key: 'tenantCode', value: 'TENANT-A' }],
+      variables: [
+        { key: 'tenantCode', value: 'TENANT-A' },
+        { key: 'AUTOTEST_USERNAME', value: 'project-a-user' },
+        { key: 'AUTOTEST_PASSWORD', value: 'project-a-secret' }
+      ],
       isDefault: true
     })
   });
@@ -85,7 +87,6 @@ test('不同桌面项目的用例、脚本和环境配置物理隔离并可独�
   const projectBEnvironment = projectBEnvironments.find((item) => item.id === 'ENV-TEST');
   const projectBScenario = await requestJson(handle, '/api/scenarios/sample-form-submit');
   assert.notEqual(projectBEnvironment.baseUrl, 'http://project-a.example.test');
-  assert.notEqual(projectBEnvironment.username, 'project-a-user');
   assert.deepEqual(projectBEnvironment.variables, []);
   assert.notEqual(projectBScenario.name, '项目 A 客户用例');
   assert.notEqual(projectBScenario.module, '项目 A/客户目录');
@@ -99,9 +100,11 @@ test('不同桌面项目的用例、脚本和环境配置物理隔离并可独�
     headers: jsonHeaders,
     body: JSON.stringify({
       baseUrl: 'http://project-b.example.test',
-      username: 'project-b-user',
-      password: 'project-b-secret',
-      variables: [{ key: 'tenantCode', value: 'TENANT-B' }],
+      variables: [
+        { key: 'tenantCode', value: 'TENANT-B' },
+        { key: 'AUTOTEST_USERNAME', value: 'project-b-user' },
+        { key: 'AUTOTEST_PASSWORD', value: 'project-b-secret' }
+      ],
       isDefault: true
     })
   });
@@ -125,8 +128,11 @@ test('不同桌面项目的用例、脚本和环境配置物理隔离并可独�
   const restoredScenario = await requestJson(handle, '/api/scenarios/sample-form-submit');
   const restoredScript = await requestJson(handle, '/api/scenarios/sample-form-submit/script');
   assert.equal(restoredEnvironment.baseUrl, 'http://project-a.example.test');
-  assert.equal(restoredEnvironment.username, 'project-a-user');
-  assert.deepEqual(restoredEnvironment.variables, [{ key: 'tenantCode', value: 'TENANT-A' }]);
+  assert.deepEqual(restoredEnvironment.variables, [
+    { key: 'tenantCode', value: 'TENANT-A' },
+    { key: 'AUTOTEST_USERNAME', value: 'project-a-user' },
+    { key: 'AUTOTEST_PASSWORD', masked: true }
+  ]);
   assert.equal(restoredScenario.name, '项目 A 客户用例');
   assert.equal(restoredScenario.module, '项目 A/客户目录');
   assert.equal(restoredScript.content, projectAScript);

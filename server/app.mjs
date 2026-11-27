@@ -20,6 +20,7 @@ import { rowsToCsv } from './platform/sample-data.mjs';
 import { generateSampleRowsSmart, listLlmModels, testLlmConnection } from './platform/llm.mjs';
 import { publicLlmSetting } from './platform/settings.mjs';
 import { normalizeExecutionMode } from './platform/execution-mode.mjs';
+import { environmentVariablesObject, PASSWORD_VARIABLE } from './platform/environment-context.mjs';
 import { createBrowserStatus } from './platform/system-browsers.mjs';
 import { checkScenarioDependencies, assertDependenciesReady } from './platform/dependencies.mjs';
 import {
@@ -151,7 +152,7 @@ function normalizeBatchDatasetIds(value, scenarioIds) {
   return normalized;
 }
 
-function normalizeEnvironmentVariables(value) {
+function normalizeEnvironmentVariables(value, existing = {}) {
   if (!Array.isArray(value)) {
     throw new TypeError('环境全局变量必须是 key/value 对象数组');
   }
@@ -167,10 +168,11 @@ function normalizeEnvironmentVariables(value) {
     if (keys.has(key)) {
       throw new TypeError(`环境变量名重复: ${key}`);
     }
-    if (!Object.hasOwn(item, 'value')) {
+    const retainPassword = key === PASSWORD_VARIABLE && !Object.hasOwn(item, 'value') && Object.hasOwn(existing, key);
+    if (!Object.hasOwn(item, 'value') && !retainPassword) {
       throw new TypeError(`环境变量 ${key} 缺少 value`);
     }
-    const variableValue = item.value;
+    const variableValue = retainPassword ? existing[key] : item.value;
     if ((typeof variableValue === 'object' && variableValue !== null)
       || !['string', 'number', 'boolean', 'object'].includes(typeof variableValue)
       || (typeof variableValue === 'number' && !Number.isFinite(variableValue))) {
@@ -179,14 +181,6 @@ function normalizeEnvironmentVariables(value) {
     keys.add(key);
     return { key, value: variableValue };
   });
-}
-
-function publicEnvironmentVariables(value) {
-  try {
-    return normalizeEnvironmentVariables(JSON.parse(value || '[]'));
-  } catch {
-    return [];
-  }
 }
 
 function applyProjectMetadata(database, metadata) {
@@ -264,9 +258,9 @@ function toPublicEnvironment(row) {
     key: row.key,
     name: row.name,
     baseUrl: row.base_url,
-    username: row.username,
-    passwordMasked: row.password ? '********' : '',
-    variables: publicEnvironmentVariables(row.variables_json),
+    variables: Object.entries(environmentVariablesObject(row)).map(([key, value]) =>
+      key === PASSWORD_VARIABLE && value !== '' && value !== null ? { key, masked: true } : { key, value }
+    ),
     isDefault: Boolean(row.is_default),
     sort: row.sort,
     createdAt: row.created_at,
@@ -1257,8 +1251,11 @@ export async function createApp(options = {}) {
 
   app.post('/api/environments', requireAuth, (request, response) => {
     const body = request.body || {};
-    if (!body.key || !body.name || !body.baseUrl || !body.username || !body.password) {
-      return jsonError(response, 400, '请填写环境标识、名称、地址、账号和密码');
+    if (!body.key || !body.name || !body.baseUrl) {
+      return jsonError(response, 400, '请填写环境标识、名称和地址');
+    }
+    if (Object.hasOwn(body, 'username') || Object.hasOwn(body, 'password')) {
+      return jsonError(response, 400, '请在全局变量中配置 AUTOTEST_USERNAME 和 AUTOTEST_PASSWORD');
     }
     if (database.getEnvironmentByKey(body.key)) {
       return jsonError(response, 409, '\u6570\u636e\u51b2\u7a81');
@@ -1273,8 +1270,6 @@ export async function createApp(options = {}) {
       key: body.key,
       name: body.name,
       baseUrl: body.baseUrl,
-      username: body.username,
-      password: body.password,
       variables,
       isDefault: Boolean(body.isDefault),
       sort: body.sort ?? 99
@@ -1297,8 +1292,11 @@ export async function createApp(options = {}) {
     const patch = { ...(request.body || {}) };
     if (Object.hasOwn(patch, 'variables')) {
       try {
-        patch.variables = normalizeEnvironmentVariables(patch.variables);
+        patch.variables = normalizeEnvironmentVariables(patch.variables, environmentVariablesObject(existing));
       } catch (error) {
+    if (Object.hasOwn(patch, 'username') || Object.hasOwn(patch, 'password')) {
+      return jsonError(response, 400, '请在全局变量中配置 AUTOTEST_USERNAME 和 AUTOTEST_PASSWORD');
+    }
         return jsonError(response, 400, error.message);
       }
     }
