@@ -8,9 +8,23 @@ import { promisify } from 'node:util';
 import test from 'node:test';
 import { saveScenarioScriptContent, resolveScenarioScriptPath } from '../../server/platform/scenario-scripts.mjs';
 import { stageScenarioExecution } from '../../server/platform/runner.mjs';
+import { isManagedScriptEntry } from '../../server/platform/recordings.mjs';
 
 const execFileAsync = promisify(execFile);
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+
+test('位于源码目录内的桌面项目仍保存可迁移、可再次编辑的受管脚本入口', async t => {
+  const workspaceRoot=await mkdtemp(path.join(tmpdir(),'autotest-nested-project-'));
+  t.after(()=>rm(workspaceRoot,{recursive:true,force:true}));
+  const dataDir=path.join(workspaceRoot,'projects','JMOM');
+  const scriptsDir=path.join(dataDir,'cases');
+  const first=await saveScenarioScriptContent({workspaceRoot,dataDir,scriptsDir,scenarioKey:'nested',fileName:'case.spec.js',content:'// first\n'});
+  assert.equal(first.scriptEntry,'platform-data/cases/nested/case.spec.js');
+  assert.equal(isManagedScriptEntry(first.scriptEntry),true);
+  const second=await saveScenarioScriptContent({workspaceRoot,dataDir,scriptsDir,scenarioKey:'nested',existingScriptEntry:first.scriptEntry,fileName:'case.spec.js',content:'// edited\n'});
+  assert.equal(second.scriptEntry,first.scriptEntry);
+  assert.equal(await readFile(resolveScenarioScriptPath({workspaceRoot,dataDir,scriptEntry:second.scriptEntry}),'utf8'),'// edited\n');
+});
 
 test('编辑内置脚本时复制到当前项目而不改写共享运行目录', async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), 'autotest-script-isolation-'));

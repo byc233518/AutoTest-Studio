@@ -97,14 +97,15 @@ export function toWorkspaceScriptEntry(workspaceRoot, absolutePath, dataDir) {
   const normalizedRoot = path.resolve(workspaceRoot);
   const relative = path.relative(normalizedRoot, normalizedAbs).replaceAll('\\', '/');
   const isWorkspaceRelative = relative && !relative.startsWith('..') && !path.isAbsolute(relative);
-  if (isWorkspaceRelative) return relative;
   if (dataDir) {
     const fromDataDir = path.relative(path.resolve(dataDir), normalizedAbs).replaceAll('\\', '/');
     const isDataRelative = fromDataDir && !fromDataDir.startsWith('..') && !path.isAbsolute(fromDataDir);
-    if (isDataRelative) {
+    const isProjectScript = /^(cases|scripts)\//.test(fromDataDir);
+    if (isDataRelative && (isProjectScript || !isWorkspaceRelative)) {
       return path.posix.join('platform-data', fromDataDir);
     }
   }
+  if (isWorkspaceRelative) return relative;
   return relative.replaceAll('\\', '/');
 }
 
