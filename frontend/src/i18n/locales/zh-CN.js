@@ -245,7 +245,13 @@ export default {
     locationServer: '平台服务器',
     modeUi: 'UI 模式',
     resultSummary: '成功 {passed} / 失败 {failed}',
-    viewDetail: '查看详情'
+    viewDetail: '查看详情',
+    exportReport: '导出报告',
+    reportTemplate: '报告模板',
+    reportFormat: '导出格式',
+    exportReportFailed: '报告导出失败',
+    loadOlder: '加载更早记录',
+    loadOlderFailed: '加载更早记录失败'
   },
   runDetail: {
     title: '执行结果 · {name}',

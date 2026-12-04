@@ -1237,7 +1237,15 @@ export function createPlatformDatabase(filename, pathOptions = {}) {
     getRunById(id) {
       return hydrateRunPath(db.prepare('SELECT * FROM runs WHERE id = ?').get(id));
     },
-    listRuns() {
+    listRuns(beforeRun = null) {
+      if (beforeRun) {
+        return db.prepare(`
+          SELECT runs.* FROM runs
+          WHERE (created_at, id) < (?, ?)
+          ORDER BY created_at DESC, id DESC
+          LIMIT 100
+        `).all(beforeRun.created_at, beforeRun.id).map(hydrateRunPath);
+      }
       return db.prepare(`
         SELECT runs.* FROM runs
         ORDER BY created_at DESC

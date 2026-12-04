@@ -7,7 +7,10 @@
             <h2>{{ t('runs.title') }}</h2>
             <span class="muted">{{ t('runs.subtitle') }}</span>
           </div>
-          <el-button :icon="Refresh" @click="store.loadRuns">{{ t('common.refresh') }}</el-button>
+          <div class="runs-toolbar-actions">
+            <el-button v-if="hasOlderRuns" :icon="ArrowDown" :loading="loadingOlder" @click="loadOlderRuns">{{ t('runs.loadOlder') }}</el-button>
+            <el-button :icon="Refresh" @click="store.loadRuns">{{ t('common.refresh') }}</el-button>
+          </div>
         </div>
       </template>
 
@@ -50,28 +53,51 @@
         <el-table-column :label="t('runs.colResult')" min-width="180">
           <template #default="{ row }"><span class="result-summary">{{ t('runs.resultSummary', { passed: row.businessSummary?.passedRows || 0, failed: row.businessSummary?.failedRows || 0 }) }}</span></template>
         </el-table-column>
-        <el-table-column :label="t('runs.colActions')" width="100" fixed="right">
-          <template #default="{ row }"><el-button type="primary" link @click="detailRef.open(row)">{{ t('runs.viewDetail') }}</el-button></template>
+        <el-table-column :label="t('runs.colActions')" width="190" fixed="right">
+          <template #default="{ row }">
+            <el-button type="primary" link @click="detailRef.open(row)">{{ t('runs.viewDetail') }}</el-button>
+            <el-button
+              type="primary"
+              link
+              :icon="Download"
+              :disabled="['queued', 'running'].includes(row.status)"
+              @click="reportRef.open(row)"
+            >{{ t('runs.exportReport') }}</el-button>
+          </template>
         </el-table-column>
       </el-table>
     </el-card>
     <RunDetailDrawer ref="detailRef" />
+    <RunReportDialog ref="reportRef" />
   </div>
 </template>
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
-import { Refresh, RefreshLeft, Search } from '@element-plus/icons-vue';
+import { ElMessage } from 'element-plus';
+import { ArrowDown, Download, Refresh, RefreshLeft, Search } from '@element-plus/icons-vue';
+import { api } from '../api';
 import { createRunFilters, filterRuns } from '../run-filters.mjs';
 import { usePlatformStore } from '../stores/platform';
 import { useI18n } from '../i18n';
 import RunDetailDrawer from '../components/RunDetailDrawer.vue';
+import RunReportDialog from '../components/RunReportDialog.vue';
 import '../run-filters.css';
 
 const props = defineProps({ scenarioFilter: { type: String, default: '' } });
 const store = usePlatformStore();
 const { t } = useI18n();
 const detailRef = ref();
+const reportRef = ref();
+const pageSize = 100;
+const olderRuns = ref([]);
+const loadingOlder = ref(false);
+const lastPageSize = ref(null);
+const hasOlderRuns = computed(() => (lastPageSize.value ?? store.runs.length) === pageSize);
+const runs = computed(() => {
+  const currentIds = new Set(store.runs.map((item) => item.runId));
+  return [...store.runs, ...olderRuns.value.filter((item) => !currentIds.has(item.runId))];
+});
 const filters = reactive(createRunFilters(props.scenarioFilter));
 const statusOptions = computed(() => [
   { label: t('status.queued'), value: 'queued' },
@@ -80,7 +106,7 @@ const statusOptions = computed(() => [
   { label: t('status.failed'), value: 'failed' },
   { label: t('status.skipped'), value: 'skipped' }
 ]);
-const filteredRuns = computed(() => filterRuns(store.runs, store.scenarios, filters));
+const filteredRuns = computed(() => filterRuns(runs.value, store.scenarios, filters));
 let timer;
 
 watch(
@@ -88,12 +114,32 @@ watch(
   (value) => Object.assign(filters, createRunFilters(value)),
   { immediate: true }
 );
+watch(() => store.runs, (current, previous) => {
+  if (lastPageSize.value === null && !loadingOlder.value) return;
+  const known = new Set([...current, ...olderRuns.value].map((item) => item.runId));
+  olderRuns.value = [...previous.filter((item) => !known.has(item.runId)), ...olderRuns.value];
+});
 onMounted(() => {
   timer = setInterval(() => {
     if (store.runs.some((run) => ['queued', 'running'].includes(run.status))) store.loadRuns();
   }, 3000);
 });
 onBeforeUnmount(() => clearInterval(timer));
+
+async function loadOlderRuns() {
+  const cursor = runs.value.at(-1)?.runId;
+  if (!cursor || loadingOlder.value) return;
+  loadingOlder.value = true;
+  try {
+    const page = await api(`/api/runs?before=${encodeURIComponent(cursor)}`);
+    olderRuns.value = [...olderRuns.value, ...page];
+    lastPageSize.value = page.length;
+  } catch (error) {
+    ElMessage.error(error.message || t('runs.loadOlderFailed'));
+  } finally {
+    loadingOlder.value = false;
+  }
+}
 
 function resetFilters() {
   Object.assign(filters, createRunFilters());
@@ -110,3 +156,7 @@ function statusLabel(status) {
   return label === key ? status : label;
 }
 </script>
+
+<style scoped>
+.runs-toolbar-actions { display: flex; flex: none; }
+</style>

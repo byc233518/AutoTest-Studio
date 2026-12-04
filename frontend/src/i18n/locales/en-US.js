@@ -245,7 +245,13 @@ export default {
     locationServer: 'Platform server',
     modeUi: 'UI mode',
     resultSummary: 'Passed {passed} / Failed {failed}',
-    viewDetail: 'View details'
+    viewDetail: 'View details',
+    exportReport: 'Export report',
+    reportTemplate: 'Report template',
+    reportFormat: 'Export format',
+    exportReportFailed: 'Could not export the report',
+    loadOlder: 'Load older runs',
+    loadOlderFailed: 'Could not load older runs'
   },
   runDetail: {
     title: 'Run result · {name}',

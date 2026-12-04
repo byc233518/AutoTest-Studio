@@ -221,15 +221,19 @@
                   <el-tag v-if="reportSource" size="small" effect="plain" type="info">
                     {{ reportSource }}
                   </el-tag>
-                  <el-button
-                    v-if="currentRun?.reportUrl"
-                    size="small"
-                    link
-                    type="primary"
-                    @click="downloadReport"
-                  >
-                    {{ t('common.download') }}
-                  </el-button>
+                  <el-dropdown v-if="currentRun?.reportUrl" trigger="click" :disabled="reportDownloading" @command="downloadReport">
+                    <el-button size="small" link type="primary" :icon="Download" :loading="reportDownloading">
+                      {{ t('common.download') }}
+                      <el-icon class="el-icon--right"><ArrowDown /></el-icon>
+                    </el-button>
+                    <template #dropdown>
+                      <el-dropdown-menu>
+                        <el-dropdown-item v-for="format in reportDownloadFormats" :key="format.value" :command="format.value">
+                          {{ format.label }}
+                        </el-dropdown-item>
+                      </el-dropdown-menu>
+                    </template>
+                  </el-dropdown>
                 </div>
               </div>
               <el-scrollbar class="report-scroll">
@@ -493,6 +497,7 @@ import {
   ArrowUp,
   Delete,
   Document,
+  Download,
   Edit,
   Folder,
   Loading,
@@ -523,7 +528,13 @@ const reportMarkdown = ref('');
 const reportHtml = ref('');
 const reportFormat = ref('markdown');
 const reportLoading = ref(false);
+const reportDownloading = ref(false);
 const reportSource = ref('');
+const reportDownloadFormats = [
+  { value: 'markdown', label: 'Markdown (.md)', extension: 'md' },
+  { value: 'html', label: 'HTML (.html)', extension: 'html' },
+  { value: 'word', label: 'Word (.doc)', extension: 'doc' }
+];
 const runConfig = reactive({ executionMode: 'headless' });
 
 const editorVisible = ref(false);
@@ -1122,10 +1133,29 @@ async function loadRunReport(run) {
   }
 }
 
-function downloadReport() {
+async function downloadReport(format) {
   const id = batchId(currentRun.value);
-  if (!id || id === '-') return;
-  window.open(`/api/test-plan-runs/${encodeURIComponent(id)}/report?download=1`, '_blank');
+  const option = reportDownloadFormats.find((item) => item.value === format);
+  if (!id || id === '-' || !option || reportDownloading.value) return;
+  reportDownloading.value = true;
+  try {
+    const query = new URLSearchParams({ download: '1', format });
+    const response = await fetch(`/api/test-plan-runs/${encodeURIComponent(id)}/report?${query}`, { credentials: 'include' });
+    if (!response.ok) {
+      const error = await response.json().catch(() => null);
+      throw new Error(error?.message || t('runs.exportReportFailed'));
+    }
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${id}-report.${option.extension}`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) {
+    ElMessage.error(error instanceof TypeError ? t('runs.exportReportFailed') : error.message || t('runs.exportReportFailed'));
+  } finally {
+    reportDownloading.value = false;
+  }
 }
 
 function cleanInlineMarkdown(value) {

@@ -1,6 +1,7 @@
-import { copyFile, mkdir, readFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
+import { isWithinProjectRoot } from './project-paths.mjs';
 
 export const REPORT_TEMPLATE_SETTING_KEY = 'reportTemplates';
 
@@ -211,7 +212,19 @@ function signatureText(general = {}) {
 }
 
 function statusLabel(status) {
-  return status === 'passed' ? '通过' : status === 'failed' ? '失败' : String(status || '-');
+  return status === 'passed' ? '通过' : status === 'failed' ? '失败' : status === 'skipped' ? '已跳过' : String(status || '-');
+}
+
+function resultEntries({ summary, runResult }) {
+  return runResult
+    ? [
+        ['执行状态', statusLabel(runResult.status)],
+        ['数据总数', runResult.totalRows],
+        ['通过', runResult.passedRows],
+        ['失败', runResult.failedRows],
+        ['跳过', runResult.skippedRows]
+      ]
+    : [['用例总数', summary.total], ['通过', summary.passed], ['失败', summary.failed]];
 }
 
 export function buildPreviewReportContext(overrides = {}) {
@@ -283,19 +296,24 @@ function previewSvgDataUrl(text) {
 }
 
 function renderMarkdownReport(context, template) {
-  const { batch, snapshot, environment, general, items, summary } = context;
-  const lines = [`# ${snapshot.name || '测试计划'}执行报告`, ''];
+  const { batch, snapshot, environment, general, items, summary, runResult } = context;
+  const text = runResult
+    ? (value) => escapeHtml(value).replaceAll(/([\\`*_~\[\]!|])/g, '\\$1').replaceAll(/\r?\n/g, ' ')
+    : (value) => value;
+  const cell = runResult ? text : markdownCell;
+  const lines = [`# ${text(snapshot.name || '测试计划')}执行报告`, ''];
 
   if (moduleEnabled(template, 'cover')) {
     lines.push(
       '## 报告信息',
       '',
-      `- 测试单位：${general.testingUnit || '未配置'}`,
-      `- 测试人员：${general.testerName || '未配置'}`,
-      `- 执行环境：${environment?.name || batch.environment}（${batch.environment}）`,
-      `- 执行模式：${batch.execution_mode}`,
-      `- 开始时间：${batch.started_at || '-'}`,
-      `- 完成时间：${batch.finished_at || '-'}`,
+      ...(runResult ? [`- 执行编号：${text(runResult.id)}`] : []),
+      `- 测试单位：${text(general.testingUnit || '未配置')}`,
+      `- 测试人员：${text(general.testerName || '未配置')}`,
+      `- 执行环境：${text(environment?.name || batch.environment)}（${text(batch.environment)}）`,
+      `- 执行模式：${text(batch.execution_mode)}`,
+      `- 开始时间：${text(batch.started_at || '-')}`,
+      `- 完成时间：${text(batch.finished_at || '-')}`,
       `- 执行耗时：${formatDuration(summary.durationMs)}`,
       ''
     );
@@ -305,15 +323,13 @@ function renderMarkdownReport(context, template) {
     lines.push(
       '## 执行结果',
       '',
-      `- 用例总数：${summary.total}`,
-      `- 通过：${summary.passed}`,
-      `- 失败：${summary.failed}`,
+      ...resultEntries(context).map(([label, value]) => `- ${label}：${text(value)}`),
       ''
     );
   }
 
   if (moduleEnabled(template, 'narrative')) {
-    lines.push('## 智能总结', '', summary.narrative || '暂无总结', '');
+    lines.push(runResult ? '## 执行总结' : '## 智能总结', '', text(summary.narrative || '暂无总结'), '');
   }
 
   if (moduleEnabled(template, 'details')) {
@@ -322,7 +338,7 @@ function renderMarkdownReport(context, template) {
       '',
       '| 序号 | 测试用例 | 测试数据 | 状态 | 耗时 | 说明 |',
       '| ---: | --- | --- | --- | ---: | --- |',
-      ...items.map((item) => `| ${item.position + 1} | ${markdownCell(item.scenarioName)} | ${markdownCell(item.datasetName || '-')} | ${statusLabel(item.status)} | ${formatDuration(item.durationMs)} | ${markdownCell(item.error || '-')} |`),
+      ...items.map((item) => `| ${item.position + 1} | ${cell(item.scenarioName)} | ${cell(item.datasetName || '-')} | ${text(statusLabel(item.status))} | ${formatDuration(item.durationMs)} | ${cell(item.error || '-')} |`),
       ''
     );
   }
@@ -334,24 +350,24 @@ function renderMarkdownReport(context, template) {
       const images = item.images || [];
       if (!images.length) continue;
       hasImage = true;
-      lines.push(`### ${item.scenarioName}`, '');
+      lines.push(`### ${text(item.scenarioName)}`, '');
       for (const image of images) {
         const target = image.dataUrl || image.relativePath || image.fileName;
-        lines.push(`![${markdownCell(image.label || item.scenarioName)}](${target})`, '');
+        lines.push(`![${cell(image.label || item.scenarioName)}](${target})`, '');
       }
     }
     if (!hasImage) lines.push('暂无截图', '');
   }
 
   if (moduleEnabled(template, 'signature')) {
-    lines.push('---', '', signatureText(general));
+    lines.push('---', '', text(signatureText(general)));
   }
 
   return `${lines.join('\n').trim()}\n`;
 }
 
 function renderHtmlBody(context, template) {
-  const { batch, snapshot, environment, general, items, summary } = context;
+  const { batch, snapshot, environment, general, items, summary, runResult } = context;
   const sections = [];
   sections.push(`<h1>${escapeHtml(snapshot.name || '测试计划')}执行报告</h1>`);
 
@@ -360,6 +376,7 @@ function renderHtmlBody(context, template) {
 <section>
   <h2>报告信息</h2>
   <ul>
+    ${runResult ? `<li>执行编号：${escapeHtml(runResult.id)}</li>` : ''}
     <li>测试单位：${escapeHtml(general.testingUnit || '未配置')}</li>
     <li>测试人员：${escapeHtml(general.testerName || '未配置')}</li>
     <li>执行环境：${escapeHtml(environment?.name || batch.environment)}（${escapeHtml(batch.environment)}）</li>
@@ -376,9 +393,7 @@ function renderHtmlBody(context, template) {
 <section>
   <h2>执行结果</h2>
   <ul>
-    <li>用例总数：${escapeHtml(summary.total)}</li>
-    <li>通过：${escapeHtml(summary.passed)}</li>
-    <li>失败：${escapeHtml(summary.failed)}</li>
+    ${resultEntries(context).map(([label, value]) => `<li>${label}：${escapeHtml(value)}</li>`).join('\n    ')}
   </ul>
 </section>`);
   }
@@ -386,7 +401,7 @@ function renderHtmlBody(context, template) {
   if (moduleEnabled(template, 'narrative')) {
     sections.push(`
 <section>
-  <h2>智能总结</h2>
+  <h2>${runResult ? '执行总结' : '智能总结'}</h2>
   <p>${escapeHtml(summary.narrative || '暂无总结').replaceAll('\n', '<br/>')}</p>
 </section>`);
   }
@@ -521,9 +536,18 @@ async function resolveScreenshotFiles(artifact) {
   return '';
 }
 
-export async function collectReportItemImages(database, items, reportDir) {
-  const imagesDir = path.resolve(reportDir, 'images');
-  await mkdir(imagesDir, { recursive: true });
+const SCREENSHOT_MEDIA_TYPES = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.svg': 'image/svg+xml',
+  '.webp': 'image/webp'
+};
+
+export async function collectReportItemImages(database, items, reportDir, { embedFromReportsDir } = {}) {
+  const imagesDir = embedFromReportsDir ? null : path.resolve(reportDir, 'images');
+  const reportsRoot = embedFromReportsDir ? await realpath(embedFromReportsDir) : null;
+  if (imagesDir) await mkdir(imagesDir, { recursive: true });
   const enriched = [];
   for (const item of items) {
     const images = [];
@@ -536,11 +560,23 @@ export async function collectReportItemImages(database, items, reportDir) {
         if (!sourcePath) continue;
         index += 1;
         const extension = path.extname(sourcePath) || path.extname(artifact.file_name || '') || '.png';
+        const label = artifact.label || `${item.scenarioName}截图`;
+        if (reportsRoot) {
+          const type = SCREENSHOT_MEDIA_TYPES[extension.toLowerCase()];
+          if (!type) continue;
+          const source = await realpath(sourcePath).catch(() => null);
+          if (!source || !isWithinProjectRoot(reportsRoot, source)) continue;
+          const info = await stat(source).catch(() => null);
+          if (!info?.isFile() || info.size > 10 * 1024 * 1024) continue;
+          const data = await readFile(source).catch(() => null);
+          if (data?.length) images.push({ label, dataUrl: `data:${type};base64,${data.toString('base64')}` });
+          continue;
+        }
         const fileName = `${item.runId}-${index}${extension}`;
         const targetPath = path.resolve(imagesDir, fileName);
         await copyFile(sourcePath, targetPath);
         images.push({
-          label: artifact.label || `${item.scenarioName}截图`,
+          label,
           fileName,
           relativePath: `images/${fileName}`,
           absolutePath: targetPath

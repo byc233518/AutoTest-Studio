@@ -190,6 +190,29 @@ export function publicTestPlanRun(database, row) {
   };
 }
 
+export async function renderTestPlanRunDownload(database, batch, reportsDir, outputFormat) {
+  const snapshot = parseJson(batch.plan_snapshot_json, {});
+  const summary = parseJson(batch.summary_json, {});
+  const template = {
+    ...(summary.reportTemplate || snapshot.reportTemplate || getActiveReportTemplate(database, snapshot.reportTemplateId)),
+    outputFormat
+  };
+  const items = database.listTestPlanRunItems(batch.id).map((row) => {
+    const item = publicTestPlanRunItem(database, row);
+    return { ...item, scenarioName: row.scenario_name || item.scenarioName, datasetName: row.dataset_name ?? item.datasetName };
+  });
+  return renderReportContent({
+    batch,
+    snapshot,
+    environment: summary.environment ? { name: summary.environment } : database.getEnvironmentByKey(batch.environment),
+    general: snapshot.general || GENERAL_DEFAULTS,
+    items: template.includeImages || template.modules?.includes('images')
+      ? await collectReportItemImages(database, items, null, { embedFromReportsDir: reportsDir })
+      : items,
+    summary
+  }, template);
+}
+
 function latestValidDataset(database, scenarioId) {
   return database.listDatasets(scenarioId).find((dataset) => dataset.validation_status === 'valid') || null;
 }

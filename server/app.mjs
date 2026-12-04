@@ -68,7 +68,8 @@ import {
   publicTestPlan,
   publicTestPlanRun,
   publicTestPlanRunItem,
-  readGeneralSettings
+  readGeneralSettings,
+  renderTestPlanRunDownload
 } from './platform/test-plans.mjs';
 import {
   REPORT_FORMAT_OPTIONS,
@@ -78,6 +79,7 @@ import {
   readReportTemplatesSetting,
   reportFormatMeta
 } from './platform/report-templates.mjs';
+import { renderRunReport } from './platform/run-report.mjs';
 import {
   createScenarioPackage,
   parseScenarioPackage,
@@ -2062,6 +2064,16 @@ export async function createApp(options = {}) {
   });
 
   app.get('/api/test-plan-runs/:id/report-asset/*file', requireAuth, (request, response) => {
+      const requestedFormat = request.query.format;
+      if (requestedFormat !== undefined) {
+        if (!REPORT_FORMAT_OPTIONS.some((item) => item.value === requestedFormat)) {
+          return jsonError(response, 400, '输出格式仅支持 Markdown、HTML 或 Word');
+        }
+        const rendered = await renderTestPlanRunDownload(database, batch, app.locals.paths.reportsDir, requestedFormat);
+        response.set('Cache-Control', 'private, no-store');
+        response.attachment(`${batch.id}-report.${rendered.extension}`);
+        return response.type(rendered.contentType).send(rendered.content);
+      }
     const batch = database.getTestPlanRunById(request.params.id);
     if (!batch?.report_path) return jsonError(response, 404, '测试报告不存在');
     const reportDir = path.dirname(path.resolve(batch.report_path));
@@ -2173,7 +2185,13 @@ export async function createApp(options = {}) {
   });
 
   app.get('/api/runs', requireAuth, (request, response) => {
-    response.json(database.listRuns().map((run) => toPublicRun(runWithArtifacts(database, run))));
+    const { before } = request.query;
+    if (before !== undefined && (typeof before !== 'string' || !before.trim())) {
+      return jsonError(response, 400, '执行记录游标无效');
+    }
+    const cursor = before ? database.getRunById(before) : null;
+    if (before && !cursor) return jsonError(response, 404, '执行记录不存在');
+    response.json(database.listRuns(cursor).map((run) => toPublicRun(runWithArtifacts(database, run))));
   });
 
   app.get('/api/runs/:runId', requireAuth, (request, response) => {
@@ -2211,6 +2229,28 @@ export async function createApp(options = {}) {
 
   app.get('/api/settings/llm', requireAuth, (request, response) => {
     response.json(publicLlmSetting(database.getSetting('llm')));
+  });
+
+  app.get('/api/runs/:runId/report', requireAuth, async (request, response) => {
+    const run = database.getRunById(request.params.runId);
+    if (!run) return jsonError(response, 404, '执行记录不存在');
+    if (['queued', 'running'].includes(run.status)) return jsonError(response, 409, '执行结束后才能导出报告');
+
+    const { activeTemplateId, templates } = readReportTemplatesSetting(database);
+    const { templateId = activeTemplateId, format } = request.query;
+    const template = templates.find((item) => item.id === templateId);
+    if (!template) return jsonError(response, 404, '报告模板不存在');
+    if (format !== undefined && !REPORT_FORMAT_OPTIONS.some((item) => item.value === format)) {
+      return jsonError(response, 400, '输出格式仅支持 Markdown、HTML 或 Word');
+    }
+
+    const rendered = await renderRunReport(database, reportsDir, toPublicRun(run), {
+      ...template,
+      outputFormat: format ?? template.outputFormat
+    });
+    response.set('Cache-Control', 'private, no-store');
+    response.attachment(`${run.id}-report.${rendered.extension}`);
+    return response.type(rendered.contentType).send(rendered.content);
   });
 
   app.get('/api/settings/general', requireAuth, (request, response) => {

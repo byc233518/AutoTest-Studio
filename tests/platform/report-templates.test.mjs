@@ -147,4 +147,40 @@ test('计划执行使用当前启用的 HTML 模板生成报告', async (t) => {
   const html = await report.text();
   assert.match(html, /模板验证计划执行报告/);
   assert.match(html, /<base href="\/api\/test-plan-runs\/[^"]+\/report-asset\/"/);
+
+  const original = await ctx.fetch(completed.reportDownloadUrl, { headers: { cookie } });
+  assert.equal(original.status, 200);
+  assert.match(original.headers.get('content-disposition'), /filename="report\.html"/);
+  assert.doesNotMatch(await original.text(), /<base href=/);
+
+  const switched = await ctx.fetch('/api/settings/report-templates', {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify({
+      activeTemplateId: 'tpl-brief',
+      templates: defaults.templates.filter((item) => item.id !== visual.id)
+    })
+  });
+  assert.equal(switched.status, 200);
+
+  for (const [format, extension, type, marker] of [
+    ['markdown', 'md', 'text/markdown', /^# 模板验证计划执行报告/],
+    ['html', 'html', 'text/html', /^<!DOCTYPE html>/],
+    ['word', 'doc', 'application/msword', /^<html xmlns:o=/]
+  ]) {
+    const download = await ctx.fetch(`${completed.reportDownloadUrl}&format=${format}`, { headers: { cookie } });
+    assert.equal(download.status, 200);
+    assert.ok(download.headers.get('content-type').startsWith(type));
+    assert.equal(download.headers.get('content-disposition'), `attachment; filename="${started.id}-report.${extension}"`);
+    const content = await download.text();
+    assert.match(content, marker);
+    assert.match(content, /用例明细/);
+    assert.match(content, /执行截图/);
+    assert.match(content, /data:image\/(?:png|svg\+xml);base64,/);
+    assert.match(content, /测试环境/);
+  }
+
+  const unsupported = await ctx.fetch(`${completed.reportDownloadUrl}&format=pdf`, { headers: { cookie } });
+  assert.equal(unsupported.status, 400);
+  assert.equal((await (await ctx.fetch(completed.reportUrl, { headers: { cookie } })).text()), html);
 });
