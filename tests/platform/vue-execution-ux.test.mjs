@@ -45,3 +45,16 @@ test('场景执行在桌面客户端内直接创建，不再提供绿色工具�
   assert.doesNotMatch(source, /本机执行/);
   assert.doesNotMatch(source, /executionLocation:\s*'local'/);
 });
+
+test('单用例执行使用统一的数据表，执行时以表格数据为准', async () => {
+  const source = await readFile('frontend/src/components/RunDialog.vue', 'utf8');
+
+  assert.doesNotMatch(source, /<el-tabs|<el-tab-pane|uploadFile/);
+  assert.match(source, /<TestDataTable :rows="rows"/);
+  assert.match(source, /loadDataset\(defaultDataset\.id\)/);
+  assert.match(source, /fetchDataset\(defaultDataset\.value\.id\)/);
+  assert.match(source, /datasets\/preview[\s\S]*?replaceRows\(result\.rows, file\.name\)/);
+  assert.match(source, /function editCell[\s\S]*?form\.value\.datasetId = ''/);
+  assert.match(source, /JSON\.stringify\(rows\.value\)/);
+  assert.doesNotMatch(source, /makeDefault/);
+});

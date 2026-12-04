@@ -31,8 +31,8 @@ test('脚本编辑器提供行号、括号匹配、格式化和语法诊断', as
   assert.match(editor, /diagnostic|lint|语法错误/i);
   assert.match(drawer, /savedScriptSource/);
   assert.match(drawer, /scriptDirty/);
-  assert.match(drawer, /未保存/);
-  assert.match(drawer, /与发布版比较/);
+  assert.match(drawer, /scenarioDrawer\.unsaved/);
+  assert.doesNotMatch(drawer, /comparePublished/);
 });
 
 test('录制复核、合约同步和发布版本组件包含完整 API 闭环', async () => {
@@ -41,9 +41,9 @@ test('录制复核、合约同步和发布版本组件包含完整 API 闭环', 
     read('frontend/src/components/SchemaSyncDialog.vue'),
     read('frontend/src/components/ScenarioReleases.vue')
   ]);
-  assert.match(review, /三步|字段/);
-  assert.match(review, /成功条件|断言/);
-  assert.match(review, /脚本预览/);
+  assert.match(review, /recording\.stepFields/);
+  assert.match(review, /recording\.stepAssertions/);
+  assert.match(review, /recording\.stepPreview/);
   assert.match(review, /\/api\/recordings\/\$\{[^}]+\}\/apply/);
   assert.match(review, /analysis/);
   assert.match(review, /fields/);
@@ -64,29 +64,37 @@ test('录制复核、合约同步和发布版本组件包含完整 API 闭环', 
   assert.match(releases, /draft/);
 });
 
-test('用例工作区保留五个页签并接入统一工作流组件', async () => {
+test('编辑用例的默认测试数据与基本信息、脚本录制同级', async () => {
   const source = await read('frontend/src/components/ScenarioDrawer.vue');
-  for (const label of ['基本信息', '测试数据', '脚本与录制', '发布版本', '执行记录']) assert.match(source, new RegExp(label));
+  assert.deepEqual([...source.matchAll(/<el-tab-pane[^>]+name="([^"]+)"/g)].map((match) => match[1]), ['base', 'data', 'record']);
+  const basePane = source.match(/name="base">([\s\S]*?)<\/el-tab-pane>/)?.[1];
+  const dataPane = source.match(/name="data">([\s\S]*?)<\/el-tab-pane>/)?.[1];
+  assert.doesNotMatch(basePane, /<TestDataTable/);
+  assert.match(dataPane, /<TestDataTable :rows="dataRows"/);
+  assert.match(dataPane, /loadDataset\(defaultDataset\.id\)/);
+  assert.match(dataPane, /@paste="pasteDataRows"/);
+  assert.match(source, /if \(defaultDataset\.value\) await loadDataset\(defaultDataset\.value\.id\)/);
+  assert.match(source, /datasets\/preview[\s\S]*?dataRows\.value = result\.rows/);
   assert.match(source, /ScriptEditor/);
   assert.match(source, /RecordingReviewDialog/);
   assert.match(source, /SchemaSyncDialog/);
   assert.match(source, /DatasetMigrationDialog/);
   assert.match(source, /@migration-required="schemaMigrationRequired"/);
-  assert.match(source, /ScenarioReleases/);
+  assert.doesNotMatch(source, /ScenarioReleases|publishCurrent/);
   assert.doesNotMatch(source, /desktopLaunchUrl/);
   assert.doesNotMatch(source, /下载免安装录制器/);
   assert.doesNotMatch(source, /复制录制码/);
-  assert.match(source, /刷新状态/);
+  assert.match(source, /scenarioDrawer\.refreshStatus/);
   assert.match(source, /analysis/);
 });
 
-test('用例工作区头部提供状态摘要、执行发布主操作和证据入口', async () => {
+test('用例工作区头部只保留脚本、字段摘要和执行操作', async () => {
   const source = await read('frontend/src/components/ScenarioDrawer.vue');
-  for (const label of ['用例状态', '当前脚本', '字段数量', '最近执行']) assert.match(source, new RegExp(label));
+  assert.match(source, /scenarioDrawer\.currentScript/);
+  assert.match(source, /scenarioDrawer\.fieldCount/);
   assert.match(source, /RunDialog/);
   assert.match(source, /runRef\.open\(scenario/);
-  assert.match(source, /发布当前草稿|立即发布/);
-  assert.match(source, /报告与证据|过程证据/);
+  assert.doesNotMatch(source, /recentRun|tabRuns|publishNow/);
   assert.match(source, /RunDetailDrawer/);
 });
 
@@ -107,7 +115,7 @@ test('用例目录使用桌面树形选择且不保留手机专用选择器', as
   assert.doesNotMatch(source, /flattenCategoryOptions/);
 });
 
-test('发布结果直接合并到用例目录且目录刷新异常不会形成未处理 Promise', async () => {
+test('保存结果直接合并到用例目录并重新计算就绪度', async () => {
   const [view, drawer, store] = await Promise.all([
     read('frontend/src/views/ScenariosView.vue'),
     read('frontend/src/components/ScenarioDrawer.vue'),
@@ -123,14 +131,27 @@ test('发布结果直接合并到用例目录且目录刷新异常不会形成�
   assert.match(store, /function mergeScenario\(next\)/);
 });
 
+test('新建用例继承目录并支持保存脚本、默认数据和启动录制', async () => {
+  const [view, form] = await Promise.all([
+    read('frontend/src/views/ScenariosView.vue'),
+    read('frontend/src/components/ScenarioFormDialog.vue')
+  ]);
+  assert.match(view, /formRef\.value\.open\(null, selectedNode\.value\?\.directory/);
+  assert.match(view, /startRecording: true/);
+  assert.deepEqual([...form.matchAll(/<el-tab-pane[^>]+name="([^"]+)"/g)].map((match) => match[1]), ['base', 'script', 'data']);
+  assert.match(form, /<ScriptEditor v-model="scriptSource"/);
+  assert.match(form, /data\.append\('makeDefault', 'true'\)/);
+  assert.match(form, /emit\('record', result, recordEnvironment\.value\)/);
+});
+
 test('用例目录加载期间显示 Loading 且只请求用例和环境目录', async () => {
   const [view, store] = await Promise.all([
     read('frontend/src/views/ScenariosView.vue'),
     read('frontend/src/stores/platform.js')
   ]);
-  const loadCatalogSource = store.match(/async function loadCatalog\(\)\s*\{[\s\S]*?\n\s*\}\n\s*async function loadRuns/)?.[0] || '';
+  const loadCatalogSource = store.match(/async function loadCatalog\(\)[\s\S]*?(?=async function loadRuns)/)?.[0] || '';
   assert.match(view, /v-loading="store\.loading"/);
-  assert.match(view, /element-loading-text="用例加载中\.\.\."/);
+  assert.match(view, /:element-loading-text="t\('scenarios\.loading'\)"/);
   assert.match(view, /:aria-busy="store\.loading"/);
   assert.match(loadCatalogSource, /catalogLoadCount \+= 1/);
   assert.match(loadCatalogSource, /loading\.value = true/);

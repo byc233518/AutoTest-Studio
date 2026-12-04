@@ -271,8 +271,8 @@ function scenarioNeedsDataset(scenario) {
 }
 
 function preferredDatasetId(datasets = []) {
-  return datasets.find((item) => item.validationStatus === 'valid' || item.validation_status === 'valid')?.id
-    || datasets[0]?.id
+  return datasets.find((item) => item.isDefault)?.id
+    || datasets.find((item) => item.validationStatus === 'valid' || item.validation_status === 'valid')?.id
     || '';
 }
 
@@ -308,7 +308,7 @@ async function loadDatasetOptions(rows) {
 }
 
 function isExecutableScenario(scenario) {
-  return Boolean(scenario) && scenario.status !== 'draft' && scenario.readiness?.ready;
+  return Boolean(scenario?.readiness?.ready);
 }
 
 async function open(rows) {

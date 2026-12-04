@@ -117,6 +117,7 @@ export function normalizeTestPlan(database, input, current = null) {
     const scenarioId = requiredText(item.scenarioId, `第 ${index + 1} 个计划项的测试用例`);
     const scenario = database.getScenarioById(scenarioId);
     if (!scenario) throw new TypeError(`测试用例不存在: ${scenarioId}`);
+    if (scenario.archived_at) throw new TypeError(`用例已归档，请先恢复: ${scenario.name}`);
     const datasetId = item.datasetId == null || item.datasetId === ''
       ? null
       : requiredText(item.datasetId, `第 ${index + 1} 个计划项的测试数据`);
@@ -213,10 +214,6 @@ export async function renderTestPlanRunDownload(database, batch, reportsDir, out
   }, template);
 }
 
-function latestValidDataset(database, scenarioId) {
-  return database.listDatasets(scenarioId).find((dataset) => dataset.validation_status === 'valid') || null;
-}
-
 export function createTestPlanBatch(database, plan, triggeredBy, overrides = {}) {
   const publicPlan = publicTestPlan(plan);
   const general = readGeneralSettings(database);
@@ -237,9 +234,10 @@ export function createTestPlanBatch(database, plan, triggeredBy, overrides = {})
   }
   const items = publicPlan.items.map((item, position) => {
     const scenario = database.getScenarioById(item.scenarioId);
+    if (scenario?.archived_at) throw new TypeError(`用例已归档，请先恢复: ${scenario.name}`);
     const dataset = item.datasetId
       ? database.getDatasetById(item.datasetId)
-      : latestValidDataset(database, item.scenarioId);
+      : database.getDefaultDataset(scenario);
     return {
       id: database.nextId('TPI'),
       position,

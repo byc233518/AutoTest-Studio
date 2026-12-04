@@ -240,7 +240,7 @@ defineRecordedTests(test, '表单填写与提交', testDataSchema, async ({ page
 
 （Web 调试模式仍可能使用仓库 `platform-data/scripts/_versions/`。）
 
-场景发布是另一条不可变快照链：每次点击“发布当前草稿”都会保存场景字段、脚本入口和脚本内容，版本可比较，也可恢复为新的草稿继续编辑。
+桌面用例编辑不显示版本管理和发布入口，执行直接使用当前保存的脚本。既有归档与发布快照不受影响。
 
 ## 开发与验证
 

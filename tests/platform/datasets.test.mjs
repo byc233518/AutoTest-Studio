@@ -378,7 +378,7 @@ test('创建场景拒绝非法业务 key', async (t) => {
   });
 
   assert.equal(response.status, 400);
-  assert.equal((await response.json()).message, '场景 key 只能包含小写字母、数字和连字符，且不能以连字符开头或结尾');
+  assert.equal((await response.json()).message, '用例编码只能包含小写字母、数字和连字符，且不能以连字符开头或结尾');
   assert.equal(ctx.app.locals.database.getScenarioByKey('../outside'), undefined);
 });
 

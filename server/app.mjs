@@ -246,6 +246,7 @@ function toPublicScenario(row) {
     priority: row.priority,
     status: row.status,
     version: row.version,
+    archived: Boolean(row.archived_at),
     owner: row.owner,
     description: row.description,
     scriptEntry: row.script_entry,
@@ -350,9 +351,9 @@ function scenarioReadiness(database, scenario, environmentKey = '') {
   const resolvedEnvironmentKey = environmentKey || database.getDefaultEnvironment()?.key || '';
   const dependencies = checkScenarioDependencies(database, scenario);
   const requiresDataset = scenarioRequiresDataset(scenario);
-  const hasValidDataset = database.listDatasets(scenario.id).some((item) => item.validation_status === 'valid');
+  const hasValidDataset = Boolean(database.getDefaultDataset(scenario));
   const checks = [
-    { type: 'status', label: '场景已发布', ready: scenario.status === 'published', action: '发布场景' },
+    ...(scenario.archived_at ? [{ type: 'archived', label: '用例已归档', ready: false, action: '恢复用例' }] : []),
     { type: 'script', label: '已绑定自动化脚本', ready: Boolean(scenario.script_entry), action: '上传脚本' },
     {
       type: 'dataset',
@@ -364,7 +365,7 @@ function scenarioReadiness(database, scenario, environmentKey = '') {
     { type: 'dependencies', label: '前置依赖已完成', ready: dependencies.every((item) => item.status === 'ready'), action: '执行依赖链', detail: dependencies }
   ];
   const blockers = checks.filter((item) => !item.ready).map((item) => item.type);
-  return { ready: blockers.length === 0, state: scenario.status === 'draft' ? 'draft' : blockers.length ? 'needs-preparation' : 'ready', blockers, checks };
+  return { ready: blockers.length === 0, state: blockers.length ? 'needs-preparation' : 'ready', blockers, checks };
 }
 
 function scenarioQuality(database, scenario) {
@@ -903,7 +904,8 @@ export async function createApp(options = {}) {
       readiness: scenarioReadiness(database, row, environmentKey),
       quality: scenarioQuality(database, row)
     }));
-    response.json({ project, scenarios, recommendations: [] });
+    const directoryOrder = JSON.parse(database.getSetting('scenarioDirectoryOrder')?.value || '[]');
+    response.json({ project, scenarios: scenarios.filter(item => !item.archived), archivedScenarios: scenarios.filter(item => item.archived), directoryOrder, recommendations: [] });
   });
 
   app.get('/api/scenarios/export', requireAuth, async (request, response, next) => {
@@ -1014,7 +1016,7 @@ export async function createApp(options = {}) {
       return jsonError(response, 400, '\u8bf7\u6c42\u53c2\u6570\u65e0\u6548');
     }
     if (!isValidScenarioKey(body.key)) {
-      return jsonError(response, 400, '场景 key 只能包含小写字母、数字和连字符，且不能以连字符开头或结尾');
+      return jsonError(response, 400, '用例编码只能包含小写字母、数字和连字符，且不能以连字符开头或结尾');
     }
     if (body.scriptEntry && !isManagedScriptEntry(body.scriptEntry)) {
       return jsonError(response, 400, '脚本入口必须位于受管目录');
@@ -1048,6 +1050,15 @@ export async function createApp(options = {}) {
     const body = request.body || {};
     if (Object.hasOwn(body, 'scriptEntry') && body.scriptEntry !== '' && !isManagedScriptEntry(body.scriptEntry)) {
       return jsonError(response, 400, '脚本入口必须位于受管目录');
+    }
+    if (Object.hasOwn(body, 'archived')) {
+      if (typeof body.archived !== 'boolean') return jsonError(response, 400, '归档状态必须是布尔值');
+      if (body.archived) {
+        const active = database.raw.prepare("SELECT id FROM runs WHERE scenario_id = ? AND status IN ('queued', 'running') LIMIT 1").get(scenario.id);
+        const activePlan = database.raw.prepare("SELECT i.id FROM test_plan_run_items i JOIN test_plan_runs p ON p.id = i.test_plan_run_id WHERE i.scenario_id = ? AND p.status IN ('queued', 'running') LIMIT 1").get(scenario.id);
+        if (active || activePlan) return jsonError(response, 409, '用例仍在执行，暂不能归档');
+      }
+      return response.json(toPublicScenario(database.setScenarioArchived(scenario.key, body.archived)));
     }
     const updated = database.updateScenario(request.params.key, body);
     return response.json(toPublicScenario(updated));
@@ -1445,7 +1456,23 @@ export async function createApp(options = {}) {
     if (!scenario) {
       return jsonError(response, 404, '\u8d44\u6e90\u4e0d\u5b58\u5728');
     }
-    response.json(database.listDatasets(scenario.id).map(toPublicDataset));
+    const defaultId = database.getDefaultDataset(scenario)?.id;
+    response.json(database.listDatasets(scenario.id).map((row) => ({
+      ...toPublicDataset(row),
+      isDefault: row.id === defaultId
+    })));
+  });
+
+  app.put('/api/scenarios/:key/datasets/default', requireAuth, (request, response) => {
+    const scenario = database.getScenarioByKey(request.params.key);
+    if (!scenario) return jsonError(response, 404, '测试用例不存在');
+    const datasetId = request.body?.datasetId;
+    const dataset = typeof datasetId === 'string' && datasetId ? database.getDatasetById(datasetId) : null;
+    if (!dataset || dataset.scenario_id !== scenario.id || dataset.validation_status !== 'valid') {
+      return jsonError(response, 400, '请选择当前用例的有效数据集');
+    }
+    database.setDefaultDataset(scenario.id, dataset.id);
+    return response.json({ ...toPublicDataset(dataset), isDefault: true });
   });
 
   app.post('/api/scenarios/:key/datasets/migration-preview', requireAuth, async (request, response, next) => {
@@ -1608,6 +1635,7 @@ export async function createApp(options = {}) {
         sourceDatasetId: null,
         migration: {}
       });
+      if (request.body.makeDefault === 'true') database.setDefaultDataset(scenario.id, dataset.id);
       return response.status(201).json(toPublicDataset(dataset));
     } catch (error) {
       return next(error);
@@ -2036,6 +2064,16 @@ export async function createApp(options = {}) {
         return jsonError(response, 404, '测试报告不存在');
       }
       if (!existsSync(reportPath)) return jsonError(response, 404, '测试报告不存在');
+      const requestedFormat = request.query.format;
+      if (requestedFormat !== undefined) {
+        if (!REPORT_FORMAT_OPTIONS.some((item) => item.value === requestedFormat)) {
+          return jsonError(response, 400, '输出格式仅支持 Markdown、HTML 或 Word');
+        }
+        const rendered = await renderTestPlanRunDownload(database, batch, app.locals.paths.reportsDir, requestedFormat);
+        response.set('Cache-Control', 'private, no-store');
+        response.attachment(`${batch.id}-report.${rendered.extension}`);
+        return response.type(rendered.contentType).send(rendered.content);
+      }
       const summary = (() => {
         try { return JSON.parse(batch.summary_json || '{}'); } catch { return {}; }
       })();
@@ -2064,16 +2102,6 @@ export async function createApp(options = {}) {
   });
 
   app.get('/api/test-plan-runs/:id/report-asset/*file', requireAuth, (request, response) => {
-      const requestedFormat = request.query.format;
-      if (requestedFormat !== undefined) {
-        if (!REPORT_FORMAT_OPTIONS.some((item) => item.value === requestedFormat)) {
-          return jsonError(response, 400, '输出格式仅支持 Markdown、HTML 或 Word');
-        }
-        const rendered = await renderTestPlanRunDownload(database, batch, app.locals.paths.reportsDir, requestedFormat);
-        response.set('Cache-Control', 'private, no-store');
-        response.attachment(`${batch.id}-report.${rendered.extension}`);
-        return response.type(rendered.contentType).send(rendered.content);
-      }
     const batch = database.getTestPlanRunById(request.params.id);
     if (!batch?.report_path) return jsonError(response, 404, '测试报告不存在');
     const reportDir = path.dirname(path.resolve(batch.report_path));
@@ -2122,11 +2150,12 @@ export async function createApp(options = {}) {
       }
       const executionLocation = 'server';
       const scenario = database.getScenarioById(scenarioId);
-      const requiresDataset = scenarioRequiresDataset(scenario);
-      const dataset = datasetId ? database.getDatasetById(datasetId) : null;
       if (!scenario) {
         return jsonError(response, 400, '请求参数无效');
       }
+      if (scenario.archived_at) return jsonError(response, 409, '用例已归档，请先恢复');
+      const requiresDataset = scenarioRequiresDataset(scenario);
+      const dataset = datasetId ? database.getDatasetById(datasetId) : requiresDataset ? database.getDefaultDataset(scenario) : null;
       if (requiresDataset && (!dataset || dataset.scenario_id !== scenario.id)) {
         return jsonError(response, 400, '请先准备测试数据');
       }
@@ -2202,6 +2231,28 @@ export async function createApp(options = {}) {
     response.json(toPublicRun(runWithArtifacts(database, run)));
   });
 
+  app.get('/api/runs/:runId/report', requireAuth, async (request, response) => {
+    const run = database.getRunById(request.params.runId);
+    if (!run) return jsonError(response, 404, '执行记录不存在');
+    if (['queued', 'running'].includes(run.status)) return jsonError(response, 409, '执行结束后才能导出报告');
+
+    const { activeTemplateId, templates } = readReportTemplatesSetting(database);
+    const { templateId = activeTemplateId, format } = request.query;
+    const template = templates.find((item) => item.id === templateId);
+    if (!template) return jsonError(response, 404, '报告模板不存在');
+    if (format !== undefined && !REPORT_FORMAT_OPTIONS.some((item) => item.value === format)) {
+      return jsonError(response, 400, '输出格式仅支持 Markdown、HTML 或 Word');
+    }
+
+    const rendered = await renderRunReport(database, reportsDir, toPublicRun(run), {
+      ...template,
+      outputFormat: format ?? template.outputFormat
+    });
+    response.set('Cache-Control', 'private, no-store');
+    response.attachment(`${run.id}-report.${rendered.extension}`);
+    return response.type(rendered.contentType).send(rendered.content);
+  });
+
   app.get('/api/runs/:runId/failed-rows.csv', requireAuth, (request, response) => {
     const run = database.getRunById(request.params.runId);
     if (!run) return jsonError(response, 404, '\u6267\u884c\u8bb0\u5f55\u4e0d\u5b58\u5728');
@@ -2231,30 +2282,18 @@ export async function createApp(options = {}) {
     response.json(publicLlmSetting(database.getSetting('llm')));
   });
 
-  app.get('/api/runs/:runId/report', requireAuth, async (request, response) => {
-    const run = database.getRunById(request.params.runId);
-    if (!run) return jsonError(response, 404, '执行记录不存在');
-    if (['queued', 'running'].includes(run.status)) return jsonError(response, 409, '执行结束后才能导出报告');
-
-    const { activeTemplateId, templates } = readReportTemplatesSetting(database);
-    const { templateId = activeTemplateId, format } = request.query;
-    const template = templates.find((item) => item.id === templateId);
-    if (!template) return jsonError(response, 404, '报告模板不存在');
-    if (format !== undefined && !REPORT_FORMAT_OPTIONS.some((item) => item.value === format)) {
-      return jsonError(response, 400, '输出格式仅支持 Markdown、HTML 或 Word');
-    }
-
-    const rendered = await renderRunReport(database, reportsDir, toPublicRun(run), {
-      ...template,
-      outputFormat: format ?? template.outputFormat
-    });
-    response.set('Cache-Control', 'private, no-store');
-    response.attachment(`${run.id}-report.${rendered.extension}`);
-    return response.type(rendered.contentType).send(rendered.content);
-  });
-
   app.get('/api/settings/general', requireAuth, (request, response) => {
     response.json(readGeneralSettings(database));
+  });
+
+  app.put('/api/settings/scenario-directories', requireAuth, (request, response) => {
+    const paths = request.body?.paths;
+    if (!Array.isArray(paths) || paths.length > 5000 || paths.some(item => typeof item !== 'string' || !item.trim() || item.length > 500)) {
+      return jsonError(response, 400, '目录顺序必须是有效路径数组');
+    }
+    const value = [...new Set(paths.map(item => item.split('/').map(part => part.trim()).filter(Boolean).join(' / ')))];
+    database.setSetting('scenarioDirectoryOrder', value, request.user.user_id);
+    response.json({ paths: value });
   });
 
   app.get('/api/settings/browser-status', requireAuth, (request, response) => {

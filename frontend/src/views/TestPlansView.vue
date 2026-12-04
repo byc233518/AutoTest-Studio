@@ -732,7 +732,7 @@ function scenarioFor(id) {
 }
 
 function isExecutableScenario(scenario) {
-  return Boolean(scenario) && scenario.status !== 'draft' && scenario.readiness?.ready;
+  return Boolean(scenario?.readiness?.ready);
 }
 
 function scenarioNeedsDataset(scenarioId) {

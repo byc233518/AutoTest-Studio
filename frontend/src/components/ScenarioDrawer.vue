@@ -2,16 +2,13 @@
   <el-drawer v-model="visible" size="min(1040px, 96%)" :before-close="beforeDrawerClose">
     <template #header>
       <div class="workspace-header">
-        <div class="workspace-title"><div><h2>{{ scenario?.name }}</h2><span class="muted">{{ t('scenarioDrawer.subtitle') }}</span></div><el-tag :type="scenario?.status === 'published' ? 'success' : 'warning'">{{ scenarioStatusLabel }}</el-tag></div>
+        <div class="workspace-title"><div><h2>{{ scenario?.name }}</h2><span class="muted">{{ t('scenarioDrawer.subtitle') }}</span></div></div>
         <div class="workspace-summary">
-          <div><span>{{ t('scenarioDrawer.scenarioStatus') }}</span><strong>{{ scenarioStatusLabel }}</strong></div>
           <div><span>{{ t('scenarioDrawer.currentScript') }}</span><strong :title="scenario?.scriptEntry">{{ currentScriptLabel }}</strong></div>
           <div><span>{{ t('scenarioDrawer.fieldCount') }}</span><strong>{{ dataColumns.length }}</strong></div>
-          <div><span>{{ t('scenarioDrawer.recentRun') }}</span><strong>{{ recentRunLabel }}</strong></div>
         </div>
         <div class="workspace-actions">
           <el-button type="primary" :disabled="!scenario" @click="runRef.open(scenario)">{{ t('common.execute') }}</el-button>
-          <el-button type="success" :disabled="!scenario?.scriptEntry" @click="publishCurrent">{{ t('scenarioDrawer.publishNow') }}</el-button>
         </div>
       </div>
     </template>
@@ -22,7 +19,7 @@
           <el-button type="primary" @click="formRef.open(scenario)">{{ t('scenarioDrawer.editBase') }}</el-button>
           <el-button @click="openFieldsEditor">{{ t('scenarioDrawer.maintainFields') }}</el-button>
         </div>
-        <el-descriptions border :column="1">
+        <el-descriptions border :column="1" :label-width="112" class="scenario-base-details">
           <el-descriptions-item :label="t('scenarioDrawer.scenarioKey')">{{ scenario?.key }}</el-descriptions-item>
           <el-descriptions-item :label="t('scenarioDrawer.belongsDirectory')">{{ scenario?.directory || scenario?.module || uncategorizedLabel() }}</el-descriptions-item>
           <el-descriptions-item :label="t('scenarioDrawer.priority')">{{ scenario?.priority }}</el-descriptions-item>
@@ -42,68 +39,39 @@
         </el-descriptions>
       </el-tab-pane>
 
-      <el-tab-pane :label="t('scenarioDrawer.tabData')" name="data">
-        <el-alert
-          v-if="!dataColumns.length"
-          :title="t('scenarioDrawer.noFieldsAlert')"
-          type="info"
-          show-icon
-          :closable="false"
-          class="data-optional-alert"
-        />
-        <div class="dataset-toolbar">
-          <el-select v-model="selectedDatasetId" clearable :placeholder="t('scenarioDrawer.loadSavedData')" @change="loadDataset">
-            <el-option v-for="item in datasets" :key="item.id" :label="formatDatasetLabel(item)" :value="item.id" />
-          </el-select>
-          <el-input v-model="datasetName" :placeholder="t('scenarioDrawer.datasetName')" />
-          <el-button :icon="Plus" @click="resetDataRows">{{ t('scenarioDrawer.newBlank') }}</el-button>
-        </div>
-
-        <div class="field-schema-bar">
-          <div>
-            <strong>{{ t('scenarioDrawer.dataFields') }}</strong>
-            <el-text type="info">{{ t('scenarioDrawer.fieldsSummary', { count: dataColumns.length }) }}</el-text>
+      <el-tab-pane :label="t('scenarioDrawer.defaultDataTitle')" name="data">
+        <section v-if="dataColumns.length" class="default-data-section" v-loading="dataBusy">
+          <div class="dataset-toolbar">
+            <el-select :model-value="selectedDatasetId" :disabled="dataBusy" :placeholder="t('scenarioDrawer.loadSavedData')" @change="loadDataset">
+              <el-option v-for="item in datasets" :key="item.id" :label="formatDatasetLabel(item)" :value="item.id" />
+            </el-select>
+            <el-input v-model="datasetName" :disabled="dataBusy" :placeholder="t('scenarioDrawer.datasetName')" :aria-label="t('scenarioDrawer.datasetName')" />
+            <el-button :icon="Plus" :disabled="dataBusy" @click="resetDataRows">{{ t('scenarioDrawer.newBlank') }}</el-button>
           </div>
-          <el-button type="primary" plain @click="openFieldsEditor">{{ t('scenarioDrawer.maintainFieldsShort') }}</el-button>
-        </div>
 
-        <div class="data-entry-toolbar">
-          <el-button :icon="Download" @click="downloadDataTemplate">{{ t('scenarioDrawer.downloadTemplate') }}</el-button>
-          <el-upload ref="uploadRef" :auto-upload="false" :show-file-list="false" accept=".json,.csv,.xlsx" :on-change="previewDataFile">
-            <el-button :icon="Upload" :loading="dataLoading">{{ t('scenarioDrawer.importData') }}</el-button>
-          </el-upload>
-          <el-button :loading="dataGenerating" @click="generate(false)">{{ t('scenarioDrawer.autoGenerate') }}</el-button>
-          <el-button :loading="dataGenerating" @click="openAiGeneration">{{ t('scenarioDrawer.aiGenerate') }}</el-button>
-          <el-button :icon="Plus" @click="addDataRow">{{ t('scenarioDrawer.addRow') }}</el-button>
-          <el-button @click="migrationRef?.open()">{{ t('scenarioDrawer.fieldMigration') }}</el-button>
-        </div>
+          <div class="data-entry-toolbar">
+            <el-button :icon="Refresh" :disabled="dataBusy || !defaultDataset" @click="loadDataset(defaultDataset.id)">{{ t('scenarioDrawer.chooseDefaultData') }}</el-button>
+            <el-upload ref="uploadRef" :disabled="dataBusy" :auto-upload="false" :show-file-list="false" accept=".json,.csv,.xlsx" :on-change="previewDataFile">
+              <el-button :icon="Upload" :disabled="dataBusy">{{ t('scenarioDrawer.importData') }}</el-button>
+            </el-upload>
+            <el-button :icon="Download" @click="downloadDataTemplate">{{ t('scenarioDrawer.downloadTemplate') }}</el-button>
+            <el-button :icon="Plus" :disabled="dataBusy" @click="addDataRow">{{ t('scenarioDrawer.addRow') }}</el-button>
+            <el-button :disabled="dataBusy" @click="generate(false)">{{ t('scenarioDrawer.autoGenerate') }}</el-button>
+            <el-button :disabled="dataBusy" @click="openAiGeneration">{{ t('scenarioDrawer.aiGenerate') }}</el-button>
+            <el-button :disabled="dataBusy" @click="migrationRef?.open()">{{ t('scenarioDrawer.fieldMigration') }}</el-button>
+          </div>
 
-        <el-table v-loading="dataLoading" :data="dataRows" border max-height="430" class="editable-grid" :empty-text="t('scenarioDrawer.dataEmpty')">
-          <el-table-column type="index" width="52" />
-          <el-table-column v-if="!dataColumns.length" :label="t('scenarioDrawer.colField')" min-width="220">
-            <template #default>
-              <el-button link type="primary" @click="openFieldsEditor">{{ t('scenarioDrawer.setupFieldsFirst') }}</el-button>
-            </template>
-          </el-table-column>
-          <el-table-column v-for="column in dataColumns" :key="column" :label="column" min-width="140">
-            <template #header>
-              {{ column }}<span v-if="requiredColumns.has(column)" class="required"> *</span>
-            </template>
-            <template #default="{ row }">
-              <el-input v-model="row[column]" :placeholder="requiredColumns.has(column) ? t('common.required') : t('common.optionalInput')" @input="markDataChanged" />
-            </template>
-          </el-table-column>
-          <el-table-column width="58" fixed="right">
-            <template #default="scope">
-              <el-button link type="danger" :icon="Delete" :title="t('scenarioDrawer.deleteRow')" :aria-label="t('scenarioDrawer.deleteRow')" @click="removeDataRow(scope.$index)" />
-            </template>
-          </el-table-column>
-        </el-table>
+          <TestDataTable :rows="dataRows" :columns="dataColumns" :required="requiredColumns" :disabled="dataBusy" :max-height="430"
+            @edit="editDataCell" @remove="removeDataRow" @paste="pasteDataRows" />
 
-        <div class="data-save-actions">
-          <el-text type="info">{{ t('common.rowsCount', { count: dataRows.length }) }}</el-text>
-          <el-button type="primary" :icon="DocumentChecked" :loading="dataSaving" :disabled="!dataRows.length" @click="saveManualDataset">{{ t('scenarioDrawer.saveData') }}</el-button>
-        </div>
+          <div class="data-save-actions">
+            <el-text type="info">{{ t('common.rowsCount', { count: dataRows.length }) }}</el-text>
+            <el-button type="primary" :icon="DocumentChecked" :loading="dataSaving" :disabled="dataBusy || !dataRows.length" @click="saveManualDataset">{{ t('scenarioDrawer.saveDefaultData') }}</el-button>
+          </div>
+        </section>
+        <el-empty v-else :description="t('scenarioDrawer.noFieldsHint')">
+          <el-button @click="openFieldsEditor">{{ t('scenarioDrawer.maintainFields') }}</el-button>
+        </el-empty>
       </el-tab-pane>
 
       <el-tab-pane :label="t('scenarioDrawer.tabScript')" name="record">
@@ -134,7 +102,6 @@
             <el-button :icon="Refresh" :disabled="!scenario?.scriptEntry" @click="reloadScript">{{ t('scenarioDrawer.reloadScript') }}</el-button>
             <el-button type="primary" :icon="DocumentChecked" :loading="scriptSaving" :disabled="!scriptSource.trim() || !scriptFileName.trim()" @click="saveScript">{{ t('scenarioDrawer.saveScript') }}</el-button>
             <el-button :disabled="!scenario?.scriptEntry" @click="schemaRef?.open()">{{ t('scenarioDrawer.schemaSync') }}</el-button>
-            <el-button :disabled="!scenario?.scriptEntry" @click="comparePublished">{{ t('scenarioDrawer.comparePublished') }}</el-button>
           </div>
         </section>
 
@@ -157,20 +124,6 @@
         </div>
       </el-tab-pane>
 
-      <el-tab-pane :label="t('scenarioDrawer.tabReleases')" name="releases">
-        <ScenarioReleases ref="releaseRef" :scenario-key="scenario?.key" :current-script="scriptSource" :current-scenario="scenario" :before-change="guardReleaseChange" @published="scenarioSaved" @restored="scenarioRestored" />
-      </el-tab-pane>
-
-      <el-tab-pane :label="t('scenarioDrawer.tabRuns')" name="runs">
-        <div class="runs-toolbar"><strong>{{ t('scenarioDrawer.tabRuns') }}</strong><el-button @click="store.loadRuns">{{ t('scenarioDrawer.refreshRuns') }}</el-button></div>
-        <el-table :data="scenarioRuns" border max-height="420" :empty-text="t('scenarioDrawer.runsEmpty')">
-          <el-table-column prop="runId" :label="t('scenarioDrawer.colTask')" min-width="180" />
-          <el-table-column prop="status" :label="t('common.status')" width="110" />
-          <el-table-column prop="executionLocation" :label="t('scenarioDrawer.executionLocation')" width="130" />
-          <el-table-column prop="startedAt" :label="t('scenarioDrawer.startedAt')" min-width="180" />
-          <el-table-column :label="t('scenarioDrawer.reportEvidence')" width="150" fixed="right"><template #default="{ row }"><el-button link type="primary" @click="runDetailRef.open(row)">{{ t('scenarioDrawer.viewReportEvidence') }}</el-button></template></el-table-column>
-        </el-table>
-      </el-tab-pane>
     </el-tabs>
 
     <el-dialog v-model="aiDialogVisible" :title="t('scenarioDrawer.aiDialogTitle')" width="min(560px, 92vw)" append-to-body>
@@ -234,8 +187,8 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { Delete, DocumentChecked, Download, Plus, Refresh, Upload, VideoCamera } from '@element-plus/icons-vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { DocumentChecked, Download, Plus, Refresh, Upload, VideoCamera } from '@element-plus/icons-vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { api } from '../api';
 import { useI18n } from '../i18n';
@@ -245,14 +198,13 @@ import ScriptEditor from './ScriptEditor.vue';
 import RecordingReviewDialog from './RecordingReviewDialog.vue';
 import SchemaSyncDialog from './SchemaSyncDialog.vue';
 import DatasetMigrationDialog from './DatasetMigrationDialog.vue';
-import ScenarioReleases from './ScenarioReleases.vue';
 import RunDialog from './RunDialog.vue';
 import RunDetailDrawer from './RunDetailDrawer.vue';
+import TestDataTable from './TestDataTable.vue';
 
-const { t, locale } = useI18n();
+const { t } = useI18n();
 const emit = defineEmits(['changed']);
 const store = usePlatformStore();
-const isDesktop = Boolean(window.autotestDesktop);
 const visible = ref(false);
 const scenario = ref();
 const tab = ref('base');
@@ -266,6 +218,8 @@ const uploadRef = ref();
 const dataLoading = ref(false);
 const dataSaving = ref(false);
 const dataGenerating = ref(false);
+const dataBusy = computed(() => dataLoading.value || dataSaving.value || dataGenerating.value);
+const defaultDataset = computed(() => datasets.value.find((item) => item.isDefault));
 const aiDialogVisible = ref(false);
 const aiConfig = ref({ count: 3, rules: '' });
 const recordLoading = ref(false);
@@ -289,7 +243,6 @@ const editingFields = ref([]);
 const reviewOpenedFor = ref('');
 const schemaRef = ref();
 const migrationRef = ref();
-const releaseRef = ref();
 const runRef = ref();
 const runDetailRef = ref();
 let recordTimer;
@@ -304,20 +257,11 @@ const recordStatus = computed(() => {
 });
 const dataColumns = computed(() => scenario.value?.dataSchema?.columns || []);
 const requiredColumns = computed(() => new Set(scenario.value?.dataSchema?.required || []));
-const scenarioRuns = computed(() => store.runs.filter((run) => run.scenarioId === scenario.value?.id || run.scenarioKey === scenario.value?.key));
 const scriptDirty = computed(() => scriptSource.value !== savedScriptSource.value);
-const scenarioStatusLabel = computed(() => scenario.value?.status === 'published' ? t('scenarioDrawer.published') : t('status.draft'));
 const currentScriptLabel = computed(() => scenario.value?.scriptEntry?.split(/[\\/]/).pop() || t('scenarioDrawer.notBound'));
-const recentRun = computed(() => scenarioRuns.value[0]);
-function runStatusLabel(status) {
-  if (!status) return t('scenarioDrawer.noRecentRun');
-  const key = `status.${status}`;
-  const label = t(key);
-  return label !== key ? label : status;
-}
-const recentRunLabel = computed(() => runStatusLabel(recentRun.value?.status));
 function formatDatasetLabel(item) {
-  return t('common.datasetRowLabel', { name: item.name, count: item.rowCount || 0 });
+  const name = item.isDefault ? t('scenarioDrawer.defaultDatasetLabel', { name: item.name }) : item.name;
+  return t('common.datasetRowLabel', { name, count: item.rowCount || 0 });
 }
 function uncategorizedLabel() {
   return t('scenarios.uncategorized');
@@ -335,7 +279,7 @@ async function loadDatasets() {
 }
 
 async function loadDataset(datasetId) {
-  if (!datasetId) return resetDataRows();
+  if (!datasetId || dataBusy.value) return;
   dataLoading.value = true;
   try {
     const result = await api(`/api/scenarios/${scenario.value.key}/datasets/${datasetId}`);
@@ -385,10 +329,10 @@ async function reloadScript() {
   await loadScript(true);
 }
 
-async function open(item) {
+async function open(item, options = {}) {
   stopRecordPolling();
   scenario.value = item;
-  tab.value = 'base';
+  tab.value = options.tab || 'base';
   recording.value = null;
   reviewRecording.value = null;
   reviewVisible.value = false;
@@ -403,10 +347,10 @@ async function open(item) {
   datasetName.value = `${item.name}${t('common.datasetSuffix')}`;
   try {
     await Promise.all([loadDatasets(), loadScript(false)]);
-    if (datasets.value.length) await loadDataset(datasets.value[0].id);
-    else resetDataRows();
-    environment.value = store.activeEnvironmentKey;
+    if (defaultDataset.value) await loadDataset(defaultDataset.value.id);
+    environment.value = options.environment || store.activeEnvironmentKey;
     visible.value = true;
+    if (options.startRecording && environment.value) await startRecord();
   } catch (error) {
     ElMessage.error(error.message);
   }
@@ -450,6 +394,7 @@ function openFieldsEditor() {
 }
 
 function remapDataRows(fields) {
+  markDataChanged();
   dataRows.value = dataRows.value.map((row) => {
     const next = {};
     for (const field of fields) {
@@ -526,6 +471,16 @@ function markDataChanged() {
   selectedDatasetId.value = '';
 }
 
+function editDataCell(index, column, value) {
+  markDataChanged();
+  dataRows.value[index][column] = value;
+}
+
+function pasteDataRows(rows) {
+  markDataChanged();
+  dataRows.value = rows;
+}
+
 function addDataRow() {
   if (!dataColumns.value.length) {
     ElMessage.warning(t('scenarioDrawer.setupFieldsBeforeRow'));
@@ -549,16 +504,17 @@ function resetDataRows() {
 }
 
 async function previewDataFile(file) {
+  if (!file.raw || dataBusy.value) return;
   const body = new FormData();
   body.append('file', file.raw);
   dataLoading.value = true;
   try {
     const result = await api(`/api/scenarios/${scenario.value.key}/datasets/preview`, { method: 'POST', body });
-    selectedDatasetId.value = '';
-    dataRows.value.push(...(result.rows || []));
-    ElMessage.success(t('scenarioDrawer.rowsInserted', { count: result.rows?.length || 0 }));
+    markDataChanged();
+    dataRows.value = result.rows;
+    ElMessage.success(t('scenarioDrawer.rowsLoaded', { count: dataRows.value.length }));
   } catch (error) {
-    ElMessage.error(error.message);
+    ElMessage.error(error.data?.errors?.[0] || error.message);
   } finally {
     uploadRef.value?.clearFiles();
     dataLoading.value = false;
@@ -574,19 +530,25 @@ function validateDataRows() {
   }
 }
 
-function dataRowsCsv() {
-  const escapeCell = (value) => `"${String(value ?? '').replaceAll('"', '""')}"`;
-  return `${dataColumns.value.map(escapeCell).join(',')}\n${dataRows.value.map((row) => dataColumns.value.map((column) => escapeCell(row[column])).join(',')).join('\n')}`;
-}
-
 async function saveManualDataset() {
   dataSaving.value = true;
   try {
     validateDataRows();
-    const body = new FormData();
-    body.append('name', datasetName.value.trim() || `${scenario.value.name}${t('common.datasetSuffix')}`);
-    body.append('file', new Blob([dataRowsCsv()], { type: 'text/csv' }), 'manual.csv');
-    const saved = await api(`/api/scenarios/${scenario.value.key}/datasets`, { method: 'POST', body });
+    const name = datasetName.value.trim() || `${scenario.value.name}${t('common.datasetSuffix')}`;
+    const selected = datasets.value.find((item) => item.id === selectedDatasetId.value && item.name === name);
+    let saved;
+    if (selected?.validationStatus === 'valid') {
+      saved = await api(`/api/scenarios/${scenario.value.key}/datasets/default`, {
+        method: 'PUT', body: JSON.stringify({ datasetId: selected.id })
+      });
+    } else {
+      const body = new FormData();
+      body.append('name', name);
+      body.append('makeDefault', 'true');
+      const rows = dataRows.value.map((row) => Object.fromEntries(dataColumns.value.map((column) => [column, row[column] ?? ''])));
+      body.append('file', new Blob([JSON.stringify(rows)], { type: 'application/json' }), 'manual.json');
+      saved = await api(`/api/scenarios/${scenario.value.key}/datasets`, { method: 'POST', body });
+    }
     await loadDatasets();
     selectedDatasetId.value = saved.id;
     emit('changed');
@@ -669,10 +631,6 @@ async function startRecord() {
   }
 }
 
-function formatDate(value) {
-  return value ? new Date(value).toLocaleString(locale.value === 'en-US' ? 'en-US' : 'zh-CN', { hour12: false }) : '-';
-}
-
 function stopRecordPolling() {
   invalidateRecordingRequests();
   clearInterval(recordTimer);
@@ -748,15 +706,8 @@ function scenarioSaved(result) {
   emit('changed', scenario.value);
 }
 
-function scenarioRestored(result) {
-  scenario.value = { ...scenario.value, ...result, status: 'draft' };
-  tab.value = 'base';
-  loadScript(false);
-  emit('changed', scenario.value);
-}
-
 function reviewApplied(result) {
-  if (result?.scenario) scenario.value = { ...scenario.value, ...result.scenario, status: 'draft' };
+  if (result?.scenario) scenario.value = { ...scenario.value, ...result.scenario };
   if (result?.script) {
     scriptSource.value = result.script;
     savedScriptSource.value = result.script;
@@ -784,26 +735,6 @@ function schemaMigrationRequired(payload = {}) {
     scenarioSchema: payload.targetSchema || scenario.value?.dataSchema,
     datasets: payload.datasets || datasets.value
   });
-}
-
-function guardReleaseChange() {
-  if (!scriptDirty.value) return true;
-  tab.value = 'record';
-  ElMessage.warning(t('scenarioDrawer.saveBeforePublish'));
-  return false;
-}
-
-async function publishCurrent() {
-  if (!guardReleaseChange()) return;
-  tab.value = 'releases';
-  await nextTick();
-  releaseRef.value?.publish();
-}
-
-async function comparePublished() {
-  tab.value = 'releases';
-  await nextTick();
-  releaseRef.value?.compareDraft();
 }
 
 async function handleRunStarted(run) {
@@ -841,23 +772,23 @@ defineExpose({ open });
 .workspace-title, .workspace-actions, .script-title-line { display: flex; align-items: center; gap: 10px; }
 .workspace-title { justify-content: space-between; min-width: 0; }
 .workspace-title h2 { margin: 0; }
-.workspace-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.workspace-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .workspace-summary > div { display: grid; min-width: 0; gap: 2px; }
 .workspace-summary span { color: var(--el-text-color-secondary); font-size: 12px; }
 .workspace-summary strong { overflow: hidden; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .workspace-actions { justify-content: flex-end; }
 .drawer-actions { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+.scenario-base-details :deep(.el-descriptions__table) { table-layout: fixed; }
+.scenario-base-details :deep(.el-descriptions__label) { white-space: nowrap; }
+.scenario-base-details :deep(.el-descriptions__content) { overflow-wrap: anywhere; }
 .dataset-toolbar { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(220px, 1fr) auto; gap: 10px; margin-bottom: 12px; }
 .dataset-toolbar .el-select { width: 100%; }
 .data-entry-toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
-.field-schema-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; padding: 10px 12px; border: 1px solid var(--el-border-color-lighter); border-radius: 8px; background: var(--el-fill-color-blank); }
-.field-schema-bar > div { display: grid; gap: 2px; }
+.data-entry-toolbar :deep(.el-button + .el-button) { margin-left: 0; }
 .field-tags { display: flex; flex-wrap: wrap; gap: 6px; }
-.data-optional-alert { margin-bottom: 12px; }
 .fields-editor-alert { margin-bottom: 12px; }
 .add-field { margin-top: 10px; }
 .data-save-actions { display: flex; align-items: center; justify-content: flex-end; gap: 14px; margin-top: 14px; }
-.required { color: var(--el-color-danger); }
 .script-section { min-height: 430px; }
 .section-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
 .section-title { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 6px; }
@@ -867,7 +798,6 @@ defineExpose({ open });
 .editor-actions { display: flex; justify-content: flex-end; gap: 10px; }
 .record-form { margin-top: 16px; max-width: 420px; }
 .record-fallback { display: grid; gap: 4px; margin: 10px 0; }
-.runs-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
 @media (max-width: 700px) {
   .workspace-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .workspace-actions { align-items: stretch; }
@@ -878,6 +808,5 @@ defineExpose({ open });
   .script-entry { max-width: 84vw; }
   .editor-actions { justify-content: stretch; }
   .editor-actions .el-button { flex: 1; }
-  .runs-toolbar { align-items: stretch; flex-direction: column; }
 }
 </style>

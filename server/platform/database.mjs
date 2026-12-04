@@ -195,6 +195,7 @@ function verifyPassword(password, stored) {
 
 export function createPlatformDatabase(filename, pathOptions = {}) {
   const db = new DatabaseSync(filename);
+  db.exec('PRAGMA busy_timeout = 5000');
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
@@ -244,6 +245,8 @@ export function createPlatformDatabase(filename, pathOptions = {}) {
       script_entry TEXT NOT NULL,
       data_schema TEXT NOT NULL,
       depends_on TEXT NOT NULL DEFAULT '[]',
+      default_dataset_id TEXT NOT NULL DEFAULT '',
+      archived_at TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -759,6 +762,11 @@ export function createPlatformDatabase(filename, pathOptions = {}) {
       );
       return this.getScenarioByKey(key);
     },
+    setScenarioArchived(key, archived) {
+      db.prepare('UPDATE scenarios SET archived_at = ?, updated_at = ? WHERE key = ?')
+        .run(archived ? now() : '', now(), key);
+      return this.getScenarioByKey(key);
+    },
     createScenarioRelease(release) {
       db.exec('BEGIN IMMEDIATE');
       try {
@@ -1173,7 +1181,17 @@ export function createPlatformDatabase(filename, pathOptions = {}) {
       return this.getDatasetById(dataset.id);
     },
     listDatasets(scenarioId) {
-      return db.prepare('SELECT * FROM datasets WHERE scenario_id = ? ORDER BY created_at DESC').all(scenarioId).map(hydrateDatasetPaths);
+      return db.prepare('SELECT * FROM datasets WHERE scenario_id = ? ORDER BY created_at DESC, rowid DESC').all(scenarioId).map(hydrateDatasetPaths);
+    },
+    getDefaultDataset(scenario) {
+      if (!scenario) return null;
+      return hydrateDatasetPaths(db.prepare(`
+        SELECT * FROM datasets WHERE scenario_id = ? AND validation_status = 'valid'
+        ORDER BY (id = ?) DESC, created_at DESC, rowid DESC LIMIT 1
+      `).get(scenario.id, scenario.default_dataset_id || ''));
+    },
+    setDefaultDataset(scenarioId, datasetId) {
+      db.prepare('UPDATE scenarios SET default_dataset_id = ? WHERE id = ?').run(datasetId, scenarioId);
     },
     getDatasetById(id) {
       return hydrateDatasetPaths(db.prepare('SELECT * FROM datasets WHERE id = ?').get(id));
@@ -1248,7 +1266,7 @@ export function createPlatformDatabase(filename, pathOptions = {}) {
       }
       return db.prepare(`
         SELECT runs.* FROM runs
-        ORDER BY created_at DESC
+        ORDER BY created_at DESC, id DESC
         LIMIT 100
       `).all().map(hydrateRunPath);
     },
@@ -1506,6 +1524,9 @@ function migrateLegacySchema(db) {
     `);
   }
   const scenarioColumns = tableColumns(db, 'scenarios');
+  if (scenarioColumns.length && !scenarioColumns.includes('archived_at')) {
+    db.exec("ALTER TABLE scenarios ADD COLUMN archived_at TEXT NOT NULL DEFAULT ''");
+  }
   if (scenarioColumns.length && !scenarioColumns.includes('app_id')) {
     db.exec("ALTER TABLE scenarios ADD COLUMN app_id TEXT NOT NULL DEFAULT ''");
   }
@@ -1514,6 +1535,9 @@ function migrateLegacySchema(db) {
   }
   if (scenarioColumns.length && !scenarioColumns.includes('depends_on')) {
     db.exec("ALTER TABLE scenarios ADD COLUMN depends_on TEXT NOT NULL DEFAULT '[]'");
+  }
+  if (scenarioColumns.length && !scenarioColumns.includes('default_dataset_id')) {
+    db.exec("ALTER TABLE scenarios ADD COLUMN default_dataset_id TEXT NOT NULL DEFAULT ''");
   }
   const runColumns = tableColumns(db, 'runs');
   if (runColumns.length && !runColumns.includes('scenario_name')) {

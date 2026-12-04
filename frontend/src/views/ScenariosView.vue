@@ -10,7 +10,7 @@
         <template #header>
           <div class="tree-heading">
             <strong>{{ t('scenarios.directory') }}</strong>
-            <span>{{ store.scenarios.length }}</span>
+            <span>{{ visibleScenarios.length }}</span>
           </div>
         </template>
         <el-tree
@@ -53,7 +53,7 @@
                 <el-button :icon="Upload">{{ t('common.import') }}</el-button>
               </el-upload>
               <el-button :icon="Download" @click="exportCases">{{ t('common.export') }}</el-button>
-              <el-button type="primary" :icon="Plus" @click="formRef.open()">{{ t('scenarios.create') }}</el-button>
+              <el-button type="primary" :icon="Plus" @click="openCreate">{{ t('scenarios.create') }}</el-button>
             </div>
           </div>
         </template>
@@ -81,7 +81,7 @@
             <el-button size="small" circle :icon="DataAnalysis" :aria-label="t('scenarios.latestBatch')" @click="openLatestBatch" />
           </el-tooltip>
           <span class="batch-toolbar-spacer" />
-          <el-button size="small" type="primary" :icon="VideoPlay" :disabled="!selectedCount" @click="openBatchRun">
+          <el-button size="small" type="primary" :icon="VideoPlay" :disabled="!selectedCount || statusFilter === 'archived'" @click="openBatchRun">
             {{ t('scenarios.batchRun') }}
           </el-button>
           <el-button size="small" :icon="FolderOpened" :disabled="!selectedCount" @click="openBatchMove">
@@ -125,11 +125,12 @@
               <el-progress :percentage="row.quality?.passRate || 0" :stroke-width="6" :show-text="true" />
             </template>
           </el-table-column>
-          <el-table-column :label="t('scenarios.colActions')" width="172" fixed="right" align="right">
+          <el-table-column :label="t('scenarios.colActions')" width="220" fixed="right" align="right">
             <template #default="{ row }">
-              <el-button type="primary" link @click="runRef.open(row)">{{ t('common.execute') }}</el-button>
+              <el-button v-if="!row.archived" type="primary" link @click="runRef.open(row)">{{ t('common.execute') }}</el-button>
               <el-button link @click="edit(row)">{{ t('common.edit') }}</el-button>
               <el-button link @click="$emit('history', row)">{{ t('common.history') }}</el-button>
+              <el-button link @click="toggleArchive(row)">{{ t(row.archived ? 'scenarios.restore' : 'scenarios.archive') }}</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -139,7 +140,7 @@
     <RunDialog ref="runRef" @started="handleStarted" />
     <RunDetailDrawer ref="runDetailRef" />
     <ScenarioDrawer ref="editRef" @changed="handleCatalogChanged" />
-    <ScenarioFormDialog ref="formRef" @saved="handleCatalogChanged" />
+    <ScenarioFormDialog ref="formRef" @saved="handleCatalogChanged" @record="recordNewCase" />
     <ScenarioBatchMoveDialog ref="batchMoveRef" @moved="handleBatchMoved" />
     <ScenarioBatchRunDialog ref="batchRunRef" @started="handleBatchStarted" @updated="handleBatchUpdated" />
   </div>
@@ -181,13 +182,14 @@ const completed = computed(() => store.runs.filter((run) => ['passed', 'failed']
 const passRate = computed(() => completed.value.length
   ? Math.round(completed.value.filter((run) => run.status === 'passed').length / completed.value.length * 100)
   : 0);
-const directoryTree = computed(() => buildScenarioDirectoryTree(store.scenarios));
+const visibleScenarios = computed(() => statusFilter.value === 'archived' ? store.archivedScenarios : store.scenarios);
+const directoryTree = computed(() => buildScenarioDirectoryTree(visibleScenarios.value, store.directoryOrder));
 const tree = computed(() => [{
   id: 'all',
   label: t('scenarios.allCases'),
   type: 'root',
-  scenarioCount: store.scenarios.length,
-  scenarioIds: store.scenarios.map((scenario) => scenario.id || scenario.key),
+  scenarioCount: visibleScenarios.value.length,
+  scenarioIds: visibleScenarios.value.map((scenario) => scenario.id || scenario.key),
   children: directoryTree.value
 }]);
 const selectedNode = computed(() => selectedId.value === 'all'
@@ -197,9 +199,9 @@ const statusOptions = computed(() => [
   { label: t('common.all'), value: 'all' },
   { label: t('status.ready'), value: 'ready' },
   { label: t('status.needPrep'), value: 'needPrep' },
-  { label: t('status.draft'), value: 'draft' }
+  { label: t('status.archived'), value: 'archived' }
 ]);
-const filtered = computed(() => filterScenariosByTree(store.scenarios, {
+const filtered = computed(() => filterScenariosByTree(visibleScenarios.value, {
   scenarioIds: selectedNode.value?.scenarioIds,
   keyword: keyword.value
 }).filter((scenario) => statusFilter.value === 'all' || readinessKey(scenario) === statusFilter.value));
@@ -225,7 +227,8 @@ function selectNode(node) {
 }
 
 function readinessKey(row) {
-  return row.status === 'draft' ? 'draft' : row.readiness?.ready ? 'ready' : 'needPrep';
+  if (row.archived) return 'archived';
+  return row.readiness?.ready ? 'ready' : 'needPrep';
 }
 
 function readinessLabel(row) {
@@ -233,12 +236,36 @@ function readinessLabel(row) {
 }
 
 function readinessType(row) {
-  return row.status === 'draft' ? 'warning' : row.readiness?.ready ? 'success' : 'info';
+  if (row.archived) return 'info';
+  return row.readiness?.ready ? 'success' : 'warning';
+}
+
+function openCreate() {
+  formRef.value.open(null, selectedNode.value?.directory || '');
+}
+
+function recordNewCase(item, environment) {
+  editRef.value.open(item, { tab: 'record', startRecording: true, environment });
 }
 
 function edit(row) {
   editRef.value.open(row);
 }
+
+async function toggleArchive(row) {
+  try {
+    await api(`/api/scenarios/${row.key}`, { method: 'PUT', body: JSON.stringify({ archived: !row.archived }) });
+    await reloadCatalogAfterBatch();
+    ElMessage.success(t(row.archived ? 'scenarios.restored' : 'scenarios.archived'));
+  } catch (error) {
+    ElMessage.error(error.message);
+  }
+}
+
+watch(statusFilter, () => {
+  selectedId.value = 'all';
+  clearSelection();
+});
 
 function handleSelectionChange(rows) {
   selectedRows.value = rows;
@@ -264,9 +291,7 @@ function openBatchMove() {
 
 function openBatchRun() {
   if (!selectedCount.value) return;
-  const executable = selectedRows.value.filter((scenario) =>
-    scenario.status !== 'draft' && scenario.readiness?.ready
-  );
+  const executable = selectedRows.value.filter((scenario) => scenario.readiness?.ready);
   if (!executable.length) {
     ElMessage.warning(t('scenarios.noneExecutable'));
     return;
@@ -395,7 +420,7 @@ async function exportCases() {
 }
 
 async function handleCatalogChanged(nextScenario) {
-  if (store.mergeScenario(nextScenario)) return;
+  store.mergeScenario(nextScenario);
   try {
     await store.loadCatalog();
   } catch (error) {

@@ -5,6 +5,8 @@ import { api } from '../api';
 export const usePlatformStore = defineStore('platform', () => {
   const user = ref(null), project = ref(null), scenarios = ref([]), environments = ref([]), runs = ref([]), llm = ref(null), runnerMode = ref('playwright'), desktopMode = ref(false);
   const loading = ref(false);
+  const archivedScenarios = ref([]);
+  const directoryOrder = ref([]);
   const selectedEnvironmentId = ref('');
   let catalogLoadCount = 0;
   const readyScenarios = computed(() => scenarios.value.filter(item => item.readiness?.ready));
@@ -49,6 +51,8 @@ export const usePlatformStore = defineStore('platform', () => {
       const [catalog, envData] = await Promise.all([api('/api/scenarios'), api('/api/environments')]);
       project.value = catalog.project;
       scenarios.value = catalog.scenarios;
+      archivedScenarios.value = catalog.archivedScenarios || [];
+      directoryOrder.value = catalog.directoryOrder || [];
       environments.value = envData.environments;
     } finally {
       catalogLoadCount -= 1;
@@ -63,5 +67,5 @@ export const usePlatformStore = defineStore('platform', () => {
     scenarios.value[index] = { ...scenarios.value[index], ...next };
     return true;
   }
-  return { user,project,scenarios,environments,runs,llm,runnerMode,desktopMode,loading,readyScenarios,activeEnvironment,activeEnvironmentKey,selectEnvironment,bootstrap,login,logout,loadCatalog,loadRuns,mergeScenario };
+  return { user,project,scenarios,archivedScenarios,directoryOrder,environments,runs,llm,runnerMode,desktopMode,loading,readyScenarios,activeEnvironment,activeEnvironmentKey,selectEnvironment,bootstrap,login,logout,loadCatalog,loadRuns,mergeScenario };
 });

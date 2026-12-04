@@ -20,7 +20,7 @@ function directoryId(path) {
   return `DIRECTORY:${path.map((item) => encodeURIComponent(item)).join('/')}`;
 }
 
-export function buildScenarioDirectoryTree(scenarios) {
+export function buildScenarioDirectoryTree(scenarios, directoryOrder = []) {
   const root = [];
   for (const scenario of scenarios) {
     const identity = scenario.id || scenario.key;
@@ -48,8 +48,17 @@ export function buildScenarioDirectoryTree(scenarios) {
       children = node.children;
     }
   }
+  const order = new Map();
+  for (const [index, directory] of directoryOrder.entries()) {
+    const parts = splitDirectoryPath(directory);
+    for (let length = 1; length <= parts.length; length += 1) {
+      const key = parts.slice(0, length).join(' / ');
+      if (!order.has(key)) order.set(key, index);
+    }
+  }
   const sortNodes = (nodes) => nodes
-    .sort((left, right) => left.label.localeCompare(right.label, 'zh-CN'))
+    .sort((left, right) => (order.get(left.directory) ?? Number.MAX_SAFE_INTEGER) - (order.get(right.directory) ?? Number.MAX_SAFE_INTEGER)
+      || left.label.localeCompare(right.label, 'zh-CN'))
     .map((node) => ({ ...node, children: sortNodes(node.children) }));
   return sortNodes(root);
 }

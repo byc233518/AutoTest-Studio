@@ -87,7 +87,7 @@ const scenarioNames = computed(() => {
   const names = selectedScenarios.value.slice(0, 3).map((item) => item.name).filter(Boolean);
   return `${names.join(t('common.listSeparator'))}${selectedScenarios.value.length > names.length ? t('batchMove.scenarioCountMore', { count: selectedScenarios.value.length }) : ''}`;
 });
-const directoryTree = computed(() => buildScenarioDirectoryTree(store.scenarios));
+const directoryTree = computed(() => buildScenarioDirectoryTree(store.scenarios, store.directoryOrder));
 const flatDirectories = computed(() => {
   const values = [];
   const visit = (nodes) => {
