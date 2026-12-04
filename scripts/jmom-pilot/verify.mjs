@@ -1,0 +1,11 @@
+import { DatabaseSync } from 'node:sqlite';
+import { spawn } from 'node:child_process';
+import path from 'node:path';
+import { environmentExecutionContext } from '../../server/platform/environment-context.mjs';
+const db=new DatabaseSync(path.resolve('projects/JMOM/.autotest-studio/project.sqlite'),{readOnly:true});
+const env=db.prepare("SELECT * FROM environments WHERE key='test'").get();db.close();
+const credentials=environmentExecutionContext(env);
+const resultDir=path.resolve('projects/JMOM/tmp/verify-'+Date.now());
+console.log(JSON.stringify({resultDir,selections:process.argv[2]}));
+const child=spawn(process.execPath,['node_modules/playwright/cli.js','test','--config=playwright.config.js'],{stdio:'inherit',windowsHide:true,env:{...process.env,AUTOTEST_BASE_URL:env.base_url,AUTOTEST_USERNAME:credentials.username,AUTOTEST_PASSWORD:credentials.password,AUTOTEST_BROWSER_CHANNEL:'chrome',AUTOTEST_SCENARIO_SCRIPT:path.resolve('scripts/jmom-pilot/verify.spec.js'),AUTOTEST_RESULT_DIR:resultDir,JMOM_PILOT_VERIFY:process.argv[2]||'bu:create'}});
+child.on('exit',code=>{process.exitCode=code||0;});
