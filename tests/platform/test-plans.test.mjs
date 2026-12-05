@@ -153,6 +153,58 @@ test('测试计划拒绝错配数据集且通用设置拒绝非字符串字段',
   assert.equal(invalidSettings.status, 400);
 });
 
+test('同一项目的不同测试计划与用例批量执行可以同时运行', async (t) => {
+  const ctx = await createTestContext(t, { desktopMode: true, mockRunStepDelayMs: 200 });
+  const catalog = await (await ctx.fetch('/api/scenarios')).json();
+  const openPage = catalog.scenarios.find((item) => item.key === 'sample-open-page');
+  const form = catalog.scenarios.find((item) => item.key === 'sample-form-submit');
+  const dataset = await uploadDataset(ctx, form.key);
+  const post = (url, body = {}) => ctx.fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  const createPlan = async (name, items) => {
+    const response = await post('/api/test-plans', { name, environment: 'test', items });
+    assert.equal(response.status, 201);
+    return response.json();
+  };
+
+  const firstPlan = await createPlan('并发计划 A', [{ scenarioId: openPage.id }, { scenarioId: openPage.id }]);
+  const secondPlan = await createPlan('并发计划 B', [{ scenarioId: form.id, datasetId: dataset.id }]);
+  const firstStart = await post(`/api/test-plans/${firstPlan.id}/run`);
+  assert.equal(firstStart.status, 202);
+  const firstBatch = await firstStart.json();
+  const [secondStart, selectionStart, duplicateStart] = await Promise.all([
+    post(`/api/test-plans/${secondPlan.id}/run`),
+    post('/api/scenarios/batch/run', { scenarioIds: [openPage.id], environment: 'test' }),
+    post(`/api/test-plans/${firstPlan.id}/run`)
+  ]);
+  assert.equal(secondStart.status, 202);
+  assert.equal(selectionStart.status, 202);
+  assert.equal(duplicateStart.status, 409);
+  assert.match((await duplicateStart.json()).message, /该测试计划正在执行/);
+
+  const secondBatch = await secondStart.json();
+  const selectionBatch = await selectionStart.json();
+  // Start another selection while the first selection and saved plans are active.
+  const anotherSelectionStart = await post('/api/scenarios/batch/run', {
+    scenarioIds: [form.id], datasetIds: { [form.id]: dataset.id }, environment: 'test'
+  });
+  assert.equal(anotherSelectionStart.status, 202);
+  const anotherSelection = await anotherSelectionStart.json();
+  const batches = await Promise.all([firstBatch, secondBatch, selectionBatch, anotherSelection]
+    .map(({ id }) => waitForBatch(ctx, id)));
+  assert.ok(batches.every((batch) => batch.status === 'passed'));
+  const firstItems = batches.map((batch) => batch.items[0]);
+  assert.ok(Math.max(...firstItems.map((item) => Date.parse(item.startedAt)))
+    < Math.min(...firstItems.map((item) => Date.parse(item.finishedAt))));
+  assert.notEqual(batches[0].items[1].runId, firstItems[0].runId);
+  assert.ok(Date.parse(batches[0].items[1].startedAt) >= Date.parse(firstItems[0].finishedAt));
+  assert.equal(new Set(firstItems.map((item) => item.runId)).size, firstItems.length);
+  assert.equal(new Set(batches.map((batch) => batch.reportUrl)).size, batches.length);
+});
+
 test('测试计划总结在 LLM 可用时使用现有 AI 设置', async () => {
   const database = {
     getSetting(key) {

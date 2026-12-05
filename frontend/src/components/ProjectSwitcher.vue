@@ -49,10 +49,60 @@
           <el-button :icon="Plus" @click="openCreate">{{ t('projects.create') }}</el-button>
           <el-button :icon="FolderAdd" @click="registerProject">{{ t('projects.openExisting') }}</el-button>
           <el-button :icon="Upload" :loading="importing" @click="importProject">{{ t('projects.import') }}</el-button>
-          <el-button :icon="Download" :loading="exporting" :disabled="!current" @click="exportProject">{{ t('projects.export') }}</el-button>
+          <el-button :icon="Download" :loading="exporting" :disabled="!current" @click="openExport">{{ t('projects.export') }}</el-button>
         </div>
       </div>
     </el-popover>
+
+    <el-dialog
+      v-model="exportVisible"
+      :title="t('projects.export')"
+      width="min(520px, calc(100vw - 32px))"
+      append-to-body
+      :show-close="!exporting"
+      :close-on-click-modal="!exporting"
+      :close-on-press-escape="!exporting"
+    >
+      <div v-if="exporting" class="export-status" role="status">
+        <span>{{ exportStatus }}</span>
+        <el-progress
+          :percentage="exportPercentage"
+          :indeterminate="!exportProgress?.total || exportPercentage === 100"
+          :show-text="false"
+        />
+        <span v-if="exportProgress?.filePath" class="export-path">{{ exportProgress.filePath }}</span>
+      </div>
+      <div v-else-if="exportResult" class="export-status">
+        <strong>{{ t('projects.exportedTitle') }}</strong>
+        <el-input :model-value="exportResult.filePath" readonly :aria-label="t('projects.saveLocation')" />
+      </div>
+      <div v-else class="export-contents">
+        <el-alert v-if="exportError" :title="exportError" type="error" show-icon :closable="false" />
+        <div class="export-contents-heading">
+          <strong>{{ t('projects.exportContents') }}</strong>
+          <el-button link type="primary" @click="setOptionalExportContents(!allExportContents)">
+            {{ t(allExportContents ? 'projects.exportCoreOnly' : 'projects.exportSelectAll') }}
+          </el-button>
+        </div>
+        <el-checkbox :model-value="true" disabled>{{ t('projects.exportCore') }}</el-checkbox>
+        <el-checkbox v-model="exportContents.history" @change="setExportHistory">
+          {{ t('projects.exportHistory') }}
+        </el-checkbox>
+        <el-checkbox v-model="exportContents.reports" @change="setExportReports">
+          {{ t('projects.exportReports') }}
+        </el-checkbox>
+        <el-checkbox v-model="exportContents.recordings">{{ t('projects.exportRecordings') }}</el-checkbox>
+      </div>
+      <template v-if="!exporting" #footer>
+        <el-button @click="exportVisible = false">{{ t(exportResult ? 'common.close' : 'common.cancel') }}</el-button>
+        <el-button v-if="exportResult" type="primary" :icon="FolderOpened" @click="revealExportedProject">
+          {{ t('projects.revealExport') }}
+        </el-button>
+        <el-button v-else type="primary" :icon="Download" @click="exportProject">
+          {{ t('projects.exportChoosePath') }}
+        </el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog v-model="createVisible" :title="t('projects.createTitle')" width="540px" append-to-body>
       <el-form ref="formRef" :model="form" :rules="rules" label-position="top">
@@ -123,6 +173,28 @@ const open = ref(false);
 const loading = ref(false);
 const creating = ref(false);
 const exporting = ref(false);
+const exportVisible = ref(false);
+const exportProjectId = ref(null);
+const exportContents = reactive({ history: false, reports: false, recordings: false });
+const allExportContents = computed(() => Object.values(exportContents).every(Boolean));
+const exportProgress = ref(null);
+const exportResult = ref(null);
+const exportError = ref('');
+const exportPercentage = computed(() => {
+  const progress = exportProgress.value;
+  return progress?.total ? Math.floor(progress.completed / progress.total * 100) : 0;
+});
+const exportStatus = computed(() => {
+  const progress = exportProgress.value;
+  if (!progress) return t('projects.exportChooseLocation');
+  if (!progress.total) return t('projects.exportPreparing');
+  if (progress.completed === progress.total) return t('projects.exportFinishing');
+  return t('projects.exportProgress', {
+    completed: progress.completed,
+    total: progress.total,
+    size: (progress.bytes / (1024 * 1024)).toFixed(1)
+  });
+});
 const importing = ref(false);
 const removeVisible = ref(false);
 const removingNow = ref(false);
@@ -236,16 +308,65 @@ async function revealCurrent() {
   }
 }
 
-async function exportProject() {
+function setOptionalExportContents(enabled) {
+  Object.assign(exportContents, { history: enabled, reports: enabled, recordings: enabled });
+}
+
+function setExportHistory(enabled) {
+  if (!enabled) exportContents.reports = false;
+}
+
+function setExportReports(enabled) {
+  if (enabled) exportContents.history = true;
+}
+
+function openExport() {
+  if (!current.value || exporting.value) return;
   open.value = false;
+  exportProjectId.value = current.value.id;
+  setOptionalExportContents(false);
+  exportResult.value = null;
+  exportError.value = '';
+  exportVisible.value = true;
+}
+
+async function exportProject() {
+  if (exporting.value) return;
+  const desktopApi = window.autotestDesktop;
+  // A hot-updated renderer must never send a selective export to the old full-export handler.
+  if (!desktopApi.exportProjectWithContents) {
+    exportError.value = t('projects.exportRestartRequired');
+    return;
+  }
+  exportProgress.value = null;
+  exportResult.value = null;
+  exportError.value = '';
   exporting.value = true;
+  const unsubscribe = desktopApi.onProjectExportProgress?.((progress) => {
+    exportProgress.value = progress;
+  });
   try {
-    const result = await window.autotestDesktop.exportProject();
-    if (result?.filePath) ElMessage.success(t('projects.exported', { path: result.filePath }));
+    const result = await desktopApi.exportProjectWithContents({
+      projectId: exportProjectId.value,
+      contents: { ...exportContents }
+    });
+    if (result?.filePath) exportResult.value = result;
   } catch (error) {
-    ElMessage.error(error.message || t('projects.exportFailed'));
+    const message = error.message || '';
+    exportError.value = message.includes("No handler registered for 'autotest:projects:export-with-contents'")
+      ? t('projects.exportRestartRequired')
+      : message || t('projects.exportFailed');
   } finally {
+    unsubscribe?.();
     exporting.value = false;
+  }
+}
+
+async function revealExportedProject() {
+  try {
+    await window.autotestDesktop.revealExportedProject(exportResult.value.filePath);
+  } catch (error) {
+    ElMessage.error(error.message || t('projects.revealFailed'));
   }
 }
 
@@ -290,6 +411,11 @@ async function confirmRemove() {
 
 <style scoped>
 .project-switcher { min-width: 0; }
+.export-status { display: grid; gap: 12px; }
+.export-path { color: var(--el-text-color-secondary); overflow-wrap: anywhere; }
+.export-contents { display: grid; gap: 6px; }
+.export-contents-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; margin-bottom: 4px; }
+.export-contents :deep(.el-checkbox) { height: auto; min-height: 28px; margin-right: 0; white-space: normal; }
 .project-trigger, .project-option {
   display: flex;
   align-items: center;

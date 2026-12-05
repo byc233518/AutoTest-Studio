@@ -10,7 +10,8 @@ const channels = Object.freeze({
   removeProject: 'autotest:projects:remove',
   revealProject: 'autotest:projects:reveal',
   chooseProjectDirectory: 'autotest:dialog:choose-project-directory',
-  exportProject: 'autotest:projects:export',
+  exportProject: 'autotest:projects:export-with-contents',
+  revealExportedProject: 'autotest:projects:reveal-export',
   importProject: 'autotest:projects:import',
   openExternal: 'autotest:shell:open-external',
   getTheme: 'autotest:preferences:get-theme',
@@ -18,6 +19,8 @@ const channels = Object.freeze({
   getLocale: 'autotest:preferences:get-locale',
   setLocale: 'autotest:preferences:set-locale'
 });
+
+const projectExportProgress = 'autotest:projects:export-progress';
 
 const desktopApi = Object.freeze({
   listProjects: () => ipcRenderer.invoke(channels.listProjects),
@@ -30,7 +33,13 @@ const desktopApi = Object.freeze({
   removeProject: (input) => ipcRenderer.invoke(channels.removeProject, input),
   revealProject: (projectId) => ipcRenderer.invoke(channels.revealProject, projectId),
   chooseProjectDirectory: (options) => ipcRenderer.invoke(channels.chooseProjectDirectory, options),
-  exportProject: () => ipcRenderer.invoke(channels.exportProject),
+  exportProjectWithContents: (input) => ipcRenderer.invoke(channels.exportProject, input),
+  onProjectExportProgress: (listener) => {
+    const handler = (_event, progress) => listener(progress);
+    ipcRenderer.on(projectExportProgress, handler);
+    return () => ipcRenderer.removeListener(projectExportProgress, handler);
+  },
+  revealExportedProject: (filePath) => ipcRenderer.invoke(channels.revealExportedProject, filePath),
   importProject: (input) => ipcRenderer.invoke(channels.importProject, input),
   openExternal: (url) => ipcRenderer.invoke(channels.openExternal, url),
   getTheme: () => ipcRenderer.invoke(channels.getTheme),

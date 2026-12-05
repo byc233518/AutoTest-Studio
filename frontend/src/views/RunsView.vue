@@ -9,6 +9,7 @@
           </div>
           <div class="runs-toolbar-actions">
             <el-button v-if="hasOlderRuns" :icon="ArrowDown" :loading="loadingOlder" @click="loadOlderRuns">{{ t('runs.loadOlder') }}</el-button>
+            <el-button type="danger" plain :disabled="!selectedRuns.length" :loading="cleaning" @click="cleanupRuns">{{ t('runs.cleanup') }}</el-button>
             <el-button :icon="Refresh" @click="store.loadRuns">{{ t('common.refresh') }}</el-button>
           </div>
         </div>
@@ -34,7 +35,8 @@
         <el-button class="reset-filters" :icon="RefreshLeft" @click="resetFilters">{{ t('common.reset') }}</el-button>
       </div>
 
-      <el-table :data="filteredRuns" height="calc(100vh - 285px)" :empty-text="t('runs.empty')">
+      <el-table :data="filteredRuns" height="calc(100vh - 285px)" :empty-text="t('runs.empty')" @selection-change="selectedRuns = $event">
+        <el-table-column type="selection" width="48" :selectable="isCompleted" />
         <el-table-column prop="runId" :label="t('runs.colRunId')" min-width="210" />
         <el-table-column :label="t('runs.colScenario')" min-width="190">
           <template #default="{ row }">{{ scenarioName(row) }}</template>
@@ -74,7 +76,7 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { ArrowDown, Download, Refresh, RefreshLeft, Search } from '@element-plus/icons-vue';
 import { api } from '../api';
 import { createRunFilters, filterRuns } from '../run-filters.mjs';
@@ -92,6 +94,8 @@ const reportRef = ref();
 const pageSize = 100;
 const olderRuns = ref([]);
 const loadingOlder = ref(false);
+const cleaning = ref(false);
+const selectedRuns = ref([]);
 const lastPageSize = ref(null);
 const hasOlderRuns = computed(() => (lastPageSize.value ?? store.runs.length) === pageSize);
 const runs = computed(() => {
@@ -131,13 +135,37 @@ async function loadOlderRuns() {
   if (!cursor || loadingOlder.value) return;
   loadingOlder.value = true;
   try {
-    const page = await api(`/api/runs?before=${encodeURIComponent(cursor)}`);
+    const page = await api(`/api/runs?before=${encodeURIComponent(cursor)}&limit=${pageSize}`);
     olderRuns.value = [...olderRuns.value, ...page];
     lastPageSize.value = page.length;
   } catch (error) {
     ElMessage.error(error.message || t('runs.loadOlderFailed'));
   } finally {
     loadingOlder.value = false;
+  }
+}
+async function cleanupRuns() {
+  if (!selectedRuns.value.length || cleaning.value) return;
+  try {
+    await ElMessageBox.confirm(t('runs.cleanupConfirm', { count: selectedRuns.value.length }), t('runs.cleanupTitle'), {
+      type: 'warning',
+      confirmButtonText: t('common.confirm'),
+      cancelButtonText: t('common.cancel')
+    });
+    cleaning.value = true;
+    const result = await api('/api/runs', {
+      method: 'DELETE',
+      body: JSON.stringify({ runIds: selectedRuns.value.map((run) => run.runId) })
+    });
+    selectedRuns.value = [];
+    olderRuns.value = [];
+    lastPageSize.value = null;
+    await store.loadRuns();
+    ElMessage.success(t('runs.cleanupSuccess', { count: result.deleted }));
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close') ElMessage.error(error.message || t('runs.cleanupFailed'));
+  } finally {
+    cleaning.value = false;
   }
 }
 
@@ -154,6 +182,9 @@ function statusLabel(status) {
   const key = `status.${status}`;
   const label = t(key);
   return label === key ? status : label;
+}
+function isCompleted(run) {
+  return !['queued', 'running'].includes(run.status);
 }
 </script>
 

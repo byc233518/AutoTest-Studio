@@ -1255,20 +1255,43 @@ export function createPlatformDatabase(filename, pathOptions = {}) {
     getRunById(id) {
       return hydrateRunPath(db.prepare('SELECT * FROM runs WHERE id = ?').get(id));
     },
-    listRuns(beforeRun = null) {
+    listRuns(beforeRun = null, limit = 100) {
+      const pageSize = Math.max(1, Math.min(100, Number(limit) || 100));
       if (beforeRun) {
         return db.prepare(`
           SELECT runs.* FROM runs
           WHERE (created_at, id) < (?, ?)
           ORDER BY created_at DESC, id DESC
-          LIMIT 100
-        `).all(beforeRun.created_at, beforeRun.id).map(hydrateRunPath);
+          LIMIT ?
+        `).all(beforeRun.created_at, beforeRun.id, pageSize).map(hydrateRunPath);
       }
       return db.prepare(`
         SELECT runs.* FROM runs
         ORDER BY created_at DESC, id DESC
-        LIMIT 100
-      `).all().map(hydrateRunPath);
+        LIMIT ?
+      `).all(pageSize).map(hydrateRunPath);
+    },
+    deleteRuns(ids = []) {
+      const runIds = [...new Set((ids || []).filter((id) => typeof id === 'string' && id.trim()))];
+      if (!runIds.length) return [];
+      const placeholders = runIds.map(() => '?').join(', ');
+      const rows = db.prepare(`
+        SELECT * FROM runs
+        WHERE id IN (${placeholders}) AND status NOT IN ('queued', 'running')
+      `).all(...runIds).map(hydrateRunPath);
+      if (!rows.length) return [];
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const selected = rows.map((row) => row.id);
+        const selectedPlaceholders = selected.map(() => '?').join(', ');
+        db.prepare(`DELETE FROM run_artifacts WHERE run_id IN (${selectedPlaceholders})`).run(...selected);
+        db.prepare(`DELETE FROM runs WHERE id IN (${selectedPlaceholders})`).run(...selected);
+        db.exec('COMMIT');
+        return rows;
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
     },
     listRunsForScenario(scenarioId, limit = 10) {
       return db.prepare('SELECT * FROM runs WHERE scenario_id = ? ORDER BY created_at DESC LIMIT ?').all(scenarioId, limit).map(hydrateRunPath);

@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
@@ -7,6 +7,7 @@ import { startServer } from '../server/index.mjs';
 import { ProjectRegistry, allocateEmptyDirectory, deleteProjectDirectory, projectFolderName, projectLayout, readProjectManifest } from './project-registry.mjs';
 import {
   archiveFileName,
+  normalizeProjectExportContents,
   rewriteProjectIdentity,
   unpackProjectArchiveFile,
   writeProjectArchive
@@ -24,7 +25,8 @@ export const DESKTOP_CHANNELS = Object.freeze({
   removeProject: 'autotest:projects:remove',
   revealProject: 'autotest:projects:reveal',
   chooseProjectDirectory: 'autotest:dialog:choose-project-directory',
-  exportProject: 'autotest:projects:export',
+  exportProject: 'autotest:projects:export-with-contents',
+  revealExportedProject: 'autotest:projects:reveal-export',
   importProject: 'autotest:projects:import',
   openExternal: 'autotest:shell:open-external',
   getTheme: 'autotest:preferences:get-theme',
@@ -32,6 +34,8 @@ export const DESKTOP_CHANNELS = Object.freeze({
   getLocale: 'autotest:preferences:get-locale',
   setLocale: 'autotest:preferences:set-locale'
 });
+
+const PROJECT_EXPORT_PROGRESS = 'autotest:projects:export-progress';
 
 export function resolveDesktopPaths(options = {}) {
   const isPackaged = options.isPackaged ?? app.isPackaged;
@@ -91,6 +95,8 @@ export class DesktopHost {
     this.localServer = null;
     this.devRenderer = null;
     this.activeProject = null;
+    this.exportingProject = false;
+    this.lastExportedProjectPath = null;
     this.switchOperation = Promise.resolve();
     this.disposed = false;
     this.allowClose = false;
@@ -222,6 +228,13 @@ export class DesktopHost {
     if (this.closePromptOpen || !this.window || this.window.isDestroyed()) return;
     this.closePromptOpen = true;
     try {
+      if (this.exportingProject) {
+        await dialog.showMessageBox(this.window, {
+          type: 'info',
+          message: '正在导出项目，请等待导出完成后退出。'
+        });
+        return;
+      }
       const detail = await this.describeActiveWork();
       const { response } = await dialog.showMessageBox(this.window, {
         type: 'question',
@@ -335,7 +348,12 @@ export class DesktopHost {
       return publicProject(this.activeProject, true);
     });
     this.handle(DESKTOP_CHANNELS.removeProject, (projectId) => this.removeProject(projectId));
-    this.handle(DESKTOP_CHANNELS.exportProject, async () => this.exportActiveProject());
+    this.handle(DESKTOP_CHANNELS.exportProject, (input) => this.exportActiveProject(input));
+    this.handle(DESKTOP_CHANNELS.revealExportedProject, async (filePath) => {
+      if (!filePath || filePath !== this.lastExportedProjectPath) throw new Error('找不到本次导出的项目包');
+      if (!(await stat(filePath).catch(() => null))?.isFile()) throw new Error('项目包已移动或删除');
+      shell.showItemInFolder(filePath);
+    });
     this.handle(DESKTOP_CHANNELS.importProject, async (input = {}) => this.importProjectArchive(input));
     this.handle(DESKTOP_CHANNELS.revealProject, async (projectId) => {
       const project = await this.registry.getProject(projectId);
@@ -433,17 +451,34 @@ export class DesktopHost {
     return result.canceled ? null : result.filePaths[0] || null;
   }
 
-  async exportActiveProject() {
-    if (!this.activeProject) throw new Error('当前没有可导出的项目');
-    const result = await dialog.showSaveDialog(this.window, {
-      title: '导出项目',
-      buttonLabel: '导出',
-      defaultPath: archiveFileName(this.activeProject.name),
-      filters: [{ name: 'AutoTest Studio 项目包', extensions: ['zip'] }]
-    });
-    if (result.canceled || !result.filePath) return null;
-    const saved = await writeProjectArchive(this.activeProject.rootPath, result.filePath);
-    return { ...saved, projectId: this.activeProject.id, name: this.activeProject.name };
+  async exportActiveProject({ projectId, contents } = {}) {
+    const project = this.activeProject;
+    if (!project) throw new Error('当前没有可导出的项目');
+    if (projectId && projectId !== project.id) throw new Error('当前项目已切换，请重新选择导出内容');
+    if (this.exportingProject) throw new Error('已有项目正在导出');
+    const selection = normalizeProjectExportContents(contents);
+    this.exportingProject = true;
+    try {
+      const result = await dialog.showSaveDialog(this.window, {
+        title: '导出项目',
+        buttonLabel: '导出',
+        defaultPath: path.join(app.getPath('downloads'), archiveFileName(project.name)),
+        filters: [{ name: 'AutoTest Studio 项目包', extensions: ['zip'] }]
+      });
+      if (result.canceled || !result.filePath) return null;
+      const filePath = result.filePath;
+      if (path.extname(filePath).toLowerCase() !== '.zip') throw new Error('请使用 .zip 文件名保存项目包');
+      const onProgress = (progress) => {
+        const contents = this.window?.webContents;
+        if (contents && !contents.isDestroyed()) contents.send(PROJECT_EXPORT_PROGRESS, { ...progress, filePath });
+      };
+      onProgress({ total: 0, completed: 0, bytes: 0 });
+      const saved = await writeProjectArchive(project.rootPath, filePath, { onProgress, contents: selection });
+      this.lastExportedProjectPath = saved.filePath;
+      return { ...saved, projectId: project.id, name: project.name };
+    } finally {
+      this.exportingProject = false;
+    }
   }
 
   async importProjectArchive(input = {}) {

@@ -209,6 +209,16 @@ function resolveWithinUploads(uploadsDir, ...segments) {
   return target;
 }
 
+function resolveWithinReports(reportsDir, candidate) {
+  const root = path.resolve(reportsDir);
+  const target = path.resolve(candidate || root);
+  const relative = path.relative(root, target);
+  if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    return null;
+  }
+  return target;
+}
+
 function isDatasetIdConflict(error) {
   return error?.code === 'DATASET_ID_CONFLICT'
     || String(error?.message || '').includes('UNIQUE constraint failed: datasets.id');
@@ -1125,10 +1135,6 @@ export async function createApp(options = {}) {
     try {
       const scenarioIds = normalizeBatchScenarioIds(request.body?.scenarioIds);
       const datasetIds = normalizeBatchDatasetIds(request.body?.datasetIds, scenarioIds);
-      const activeBatch = database.listTestPlanRuns().find((run) => ['queued', 'running'].includes(run.status));
-      if (activeBatch) {
-        return jsonError(response, 409, '当前项目已有测试计划正在执行，请等待完成后再启动');
-      }
       if (app.locals.shuttingDown) {
         return jsonError(response, 503, '客户端正在退出，不能启动批量执行');
       }
@@ -2004,9 +2010,9 @@ export async function createApp(options = {}) {
   app.post('/api/test-plans/:id/run', requireAuth, (request, response) => {
     const plan = database.getTestPlanById(request.params.id);
     if (!plan) return jsonError(response, 404, '测试计划不存在');
-    const activeBatch = database.listTestPlanRuns().find((run) => ['queued', 'running'].includes(run.status));
+    const activeBatch = database.listTestPlanRuns(plan.id).find((run) => ['queued', 'running'].includes(run.status));
     if (activeBatch) {
-      return jsonError(response, 409, '当前项目已有测试计划正在执行，请等待完成后再启动');
+      return jsonError(response, 409, '该测试计划正在执行，请等待完成后再重新启动');
     }
     if (app.locals.shuttingDown) {
       return jsonError(response, 503, '客户端正在退出，不能启动测试计划');
@@ -2215,12 +2221,32 @@ export async function createApp(options = {}) {
 
   app.get('/api/runs', requireAuth, (request, response) => {
     const { before } = request.query;
+    const rawLimit = request.query.limit === undefined ? '100' : request.query.limit;
+    const limit = Number(rawLimit);
+    if (!/^\d+$/.test(String(rawLimit)) || !Number.isInteger(limit) || limit < 1 || limit > 100) {
+      return jsonError(response, 400, '执行记录分页大小无效');
+    }
     if (before !== undefined && (typeof before !== 'string' || !before.trim())) {
       return jsonError(response, 400, '执行记录游标无效');
     }
     const cursor = before ? database.getRunById(before) : null;
     if (before && !cursor) return jsonError(response, 404, '执行记录不存在');
-    response.json(database.listRuns(cursor).map((run) => toPublicRun(runWithArtifacts(database, run))));
+    response.json(database.listRuns(cursor, limit).map((run) => toPublicRun(runWithArtifacts(database, run))));
+  });
+
+  app.delete('/api/runs', requireAuth, async (request, response, next) => {
+    const ids = Array.isArray(request.body?.runIds) ? request.body.runIds : [];
+    if (!ids.length) return jsonError(response, 400, '请选择要清理的执行记录');
+    try {
+      const deleted = database.deleteRuns(ids);
+      await Promise.all(deleted.map((run) => {
+        const reportDir = resolveWithinReports(app.locals.paths.reportsDir, run.report_path || path.resolve(app.locals.paths.reportsDir, run.id));
+        return reportDir ? rm(reportDir, { recursive: true, force: true }) : Promise.resolve();
+      }));
+      return response.json({ deleted: deleted.length, skipped: ids.length - deleted.length });
+    } catch (error) {
+      return next(error);
+    }
   });
 
   app.get('/api/runs/:runId', requireAuth, (request, response) => {
