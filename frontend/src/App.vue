@@ -131,6 +131,7 @@
           <ScenariosView v-if="view === 'scenarios'" @history="openRunHistory" />
           <TestPlansView v-else-if="view === 'plans'" />
           <RunsView v-else-if="view === 'runs'" :scenario-filter="runScenarioFilter" />
+          <ApiTestsView v-else-if="view === 'api-tests'" />
           <EnvironmentsView v-else-if="view === 'environments'" />
           <AiSettingsView v-else-if="view === 'ai'" />
           <ReportTemplatesView v-else-if="view === 'report-templates'" />
@@ -167,6 +168,7 @@ import LoginView from './views/LoginView.vue';
 import ScenariosView from './views/ScenariosView.vue';
 import TestPlansView from './views/TestPlansView.vue';
 import RunsView from './views/RunsView.vue';
+import ApiTestsView from './views/ApiTestsView.vue';
 import EnvironmentsView from './views/EnvironmentsView.vue';
 import AiSettingsView from './views/AiSettingsView.vue';
 import ReportTemplatesView from './views/ReportTemplatesView.vue';
@@ -184,6 +186,7 @@ const title = computed(() => {
     scenarios: t('app.menu.scenarios'),
     plans: t('app.menu.plans'),
     runs: t('app.menu.runs'),
+    'api-tests': t('app.menu.apiTests'),
     environments: t('app.menu.environments'),
     ai: t('app.menu.ai'),
     'report-templates': t('app.menu.reportTemplates'),

@@ -2,6 +2,7 @@ import express from 'express';
 import ExcelJS from 'exceljs';
 import multer from 'multer';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { createReadStream, existsSync } from 'node:fs';
@@ -87,6 +88,9 @@ import {
 } from './platform/scenario-packages.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const require = createRequire(import.meta.url);
+const appPackage = require('../package.json');
+const APP_VERSION = appPackage.version || '0.0.0';
 const workspaceRoot = path.resolve(__dirname, '..');
 const SCENARIO_KEY_PATTERN = /^[a-z0-9]+(?:-+[a-z0-9]+)*$/;
 const LEGACY_SCENARIO_KEY_PATTERN = /^legacyMes(?:-+[a-z0-9]+)+$/;
@@ -282,6 +286,78 @@ function toPublicEnvironment(row) {
   };
 }
 
+function toPublicInterfaceTest(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    name: row.name,
+    folder: row.folder,
+    method: row.method,
+    url: row.url,
+    query: row.query || [],
+    headers: row.headers || [],
+    bodyType: row.bodyType || 'json',
+    body: row.body || '',
+    auth: row.auth || {},
+    assertions: row.assertions || [],
+    createdAt: row.createdAt || row.created_at,
+    updatedAt: row.updatedAt || row.updated_at
+  };
+}
+
+function normalizeInterfaceTestInput(body = {}, current = {}) {
+  const methods = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
+  const method = String(body.method ?? current.method ?? 'GET').toUpperCase();
+  if (!methods.has(method)) throw new TypeError('请求方法不受支持');
+  const name = String(body.name ?? current.name ?? '').trim();
+  const url = String(body.url ?? current.url ?? '').trim();
+  if (!name) throw new TypeError('接口名称不能为空');
+  if (!url) throw new TypeError('请求地址不能为空');
+  const rows = (value, fallback = []) => (Array.isArray(value) ? value : fallback)
+    .map((item) => ({ key: String(item?.key || '').trim(), value: String(item?.value ?? ''), enabled: item?.enabled !== false }))
+    .filter((item) => item.key);
+  return {
+    name,
+    folder: String(body.folder ?? current.folder ?? '').trim(),
+    method,
+    url,
+    query: rows(body.query, current.query),
+    headers: rows(body.headers, current.headers),
+    bodyType: ['json', 'text', 'form'].includes(body.bodyType ?? current.bodyType) ? (body.bodyType ?? current.bodyType) : 'json',
+    body: String(body.body ?? current.body ?? ''),
+    auth: body.auth && typeof body.auth === 'object' ? body.auth : (current.auth || {}),
+    assertions: Array.isArray(body.assertions) ? body.assertions : (current.assertions || [])
+  };
+}
+
+function replaceInterfaceVariables(value, variables) {
+  return String(value ?? '').replace(/\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g, (_, key) => variables[key] ?? '');
+}
+
+function interfaceJsonPath(value, expression) {
+  const path = String(expression || '').replace(/^\$\.?/, '').split('.').filter(Boolean);
+  return path.reduce((current, key) => current == null ? undefined : current[key], value);
+}
+
+function evaluateInterfaceAssertions(assertions, status, bodyText, bodyValue) {
+  return (assertions || []).map((assertion) => {
+    const type = assertion?.type || 'status';
+    let actual;
+    let passed = false;
+    if (type === 'status') {
+      actual = status;
+      passed = Number(status) === Number(assertion.expected);
+    } else if (type === 'text') {
+      actual = bodyText;
+      passed = bodyText.includes(String(assertion.expected ?? ''));
+    } else if (type === 'jsonpath') {
+      actual = interfaceJsonPath(bodyValue, assertion.path);
+      passed = String(actual ?? '') === String(assertion.expected ?? '');
+    }
+    return { type, passed, actual, expected: assertion.expected ?? '', path: assertion.path || '' };
+  });
+}
+
 function toPublicDataset(row) {
   return {
     id: row.id,
@@ -357,11 +433,21 @@ async function writeExclusiveMigrationFile({ database, uploadsDir, scenarioId, r
   throw error;
 }
 
-function scenarioReadiness(database, scenario, environmentKey = '') {
+function scenarioReadiness(database, scenario, environmentKey = '', catalogContext = null, scenarioByKey = null) {
   const resolvedEnvironmentKey = environmentKey || database.getDefaultEnvironment()?.key || '';
-  const dependencies = checkScenarioDependencies(database, scenario);
+  const dependencies = catalogContext && scenarioByKey
+    ? JSON.parse(scenario.depends_on || '[]').map((key) => {
+      const dep = scenarioByKey.get(key);
+      const lastRunId = dep ? catalogContext.latestPassedByScenario.get(dep.id) || null : null;
+      return dep
+        ? { key, name: dep.name, status: lastRunId ? 'ready' : 'pending', lastRunId, message: lastRunId ? '最近执行已通过' : '尚无成功执行记录，请先执行该依赖场景' }
+        : { key, status: 'missing', message: '依赖场景不存在' };
+    })
+    : checkScenarioDependencies(database, scenario);
   const requiresDataset = scenarioRequiresDataset(scenario);
-  const hasValidDataset = Boolean(database.getDefaultDataset(scenario));
+  const hasValidDataset = catalogContext
+    ? catalogContext.validDatasetScenarioIds.has(scenario.id)
+    : Boolean(database.getDefaultDataset(scenario));
   const checks = [
     ...(scenario.archived_at ? [{ type: 'archived', label: '用例已归档', ready: false, action: '恢复用例' }] : []),
     { type: 'script', label: '已绑定自动化脚本', ready: Boolean(scenario.script_entry), action: '上传脚本' },
@@ -371,14 +457,15 @@ function scenarioReadiness(database, scenario, environmentKey = '') {
       ready: !requiresDataset || hasValidDataset,
       action: requiresDataset ? '上传数据' : ''
     },
-    { type: 'environment', label: '执行环境可用', ready: Boolean(database.getEnvironmentByKey(resolvedEnvironmentKey)), action: '配置环境' },
+    { type: 'environment', label: '执行环境可用', ready: catalogContext ? catalogContext.environmentAvailable : Boolean(database.getEnvironmentByKey(resolvedEnvironmentKey)), action: '配置环境' },
     { type: 'dependencies', label: '前置依赖已完成', ready: dependencies.every((item) => item.status === 'ready'), action: '执行依赖链', detail: dependencies }
   ];
   const blockers = checks.filter((item) => !item.ready).map((item) => item.type);
   return { ready: blockers.length === 0, state: blockers.length ? 'needs-preparation' : 'ready', blockers, checks };
 }
 
-function scenarioQuality(database, scenario) {
+function scenarioQuality(database, scenario, catalogContext = null) {
+  if (catalogContext) return catalogContext.quality.get(scenario.id) || { recentRuns: 0, passRate: 0 };
   const runs = database.listRunsForScenario(scenario.id, 10);
   const completed = runs.filter((run) => !['queued', 'running'].includes(run.status));
   const passed = completed.filter((run) => run.status === 'passed').length;
@@ -877,7 +964,7 @@ export async function createApp(options = {}) {
   app.use('/reports', express.static(reportsDir));
 
   app.get('/api/health', (request, response) => {
-    response.json({ ok: true, service: 'autotest-studio', runMode: app.locals.runMode, desktopMode: app.locals.desktopMode });
+    response.json({ ok: true, service: 'autotest-studio', version: APP_VERSION, runMode: app.locals.runMode, desktopMode: app.locals.desktopMode });
   });
 
   app.post('/api/auth/login', (request, response) => {
@@ -909,10 +996,13 @@ export async function createApp(options = {}) {
   app.get('/api/scenarios', requireAuth, (request, response) => {
     const project = database.getDefaultProject();
     const environmentKey = database.getDefaultEnvironment()?.key || '';
-    const scenarios = database.listScenarios().map((row) => ({
+    const rows = database.listScenarios();
+    const scenarioByKey = new Map(rows.map((row) => [row.key, row]));
+    const catalogContext = database.getScenarioCatalogContext(environmentKey);
+    const scenarios = rows.map((row) => ({
       ...toPublicScenario(row),
-      readiness: scenarioReadiness(database, row, environmentKey),
-      quality: scenarioQuality(database, row)
+      readiness: scenarioReadiness(database, row, environmentKey, catalogContext, scenarioByKey),
+      quality: scenarioQuality(database, row, catalogContext)
     }));
     const directoryOrder = JSON.parse(database.getSetting('scenarioDirectoryOrder')?.value || '[]');
     response.json({ project, scenarios: scenarios.filter(item => !item.archived), archivedScenarios: scenarios.filter(item => item.archived), directoryOrder, recommendations: [] });
@@ -1270,6 +1360,79 @@ export async function createApp(options = {}) {
 
   app.get('/api/environments', requireAuth, (request, response) => {
     response.json({ environments: database.listEnvironments().map(toPublicEnvironment) });
+  });
+
+  app.get('/api/interface-tests', requireAuth, (request, response) => {
+    response.json({ interfaceTests: database.listInterfaceTests().map(toPublicInterfaceTest) });
+  });
+
+  app.post('/api/interface-tests', requireAuth, (request, response) => {
+    try {
+      return response.status(201).json(toPublicInterfaceTest(database.createInterfaceTest(normalizeInterfaceTestInput(request.body || {}))));
+    } catch (error) {
+      return jsonError(response, 400, error.message);
+    }
+  });
+
+  app.put('/api/interface-tests/:id', requireAuth, (request, response) => {
+    const current = database.getInterfaceTestById(request.params.id);
+    if (!current) return jsonError(response, 404, '接口不存在');
+    try {
+      return response.json(toPublicInterfaceTest(database.updateInterfaceTest(current.id, normalizeInterfaceTestInput(request.body || {}, current))));
+    } catch (error) {
+      return jsonError(response, 400, error.message);
+    }
+  });
+
+  app.delete('/api/interface-tests/:id', requireAuth, (request, response) => {
+    if (!database.deleteInterfaceTest(request.params.id)) return jsonError(response, 404, '接口不存在');
+    return response.status(204).end();
+  });
+
+  app.post('/api/interface-tests/:id/send', requireAuth, async (request, response, next) => {
+    const saved = database.getInterfaceTestById(request.params.id);
+    if (!saved) return jsonError(response, 404, '接口不存在');
+    try {
+      const input = normalizeInterfaceTestInput({ ...saved, ...(request.body || {}) }, saved);
+      const environment = database.getEnvironmentByKey(request.body?.environmentKey || database.getDefaultEnvironment()?.key || '');
+      if (!environment) return jsonError(response, 400, '未找到可用执行环境');
+      const variables = environmentVariablesObject(environment);
+      const baseUrl = replaceInterfaceVariables(environment.base_url, variables).replace(/\/$/, '');
+      const rawUrl = replaceInterfaceVariables(input.url, variables);
+      const target = new URL(rawUrl, baseUrl ? `${baseUrl}/` : undefined);
+      if (!['http:', 'https:'].includes(target.protocol)) return jsonError(response, 400, '仅支持 HTTP 或 HTTPS 请求');
+      for (const item of input.query) if (item.enabled) target.searchParams.set(replaceInterfaceVariables(item.key, variables), replaceInterfaceVariables(item.value, variables));
+      const headers = {};
+      for (const item of input.headers) if (item.enabled) headers[replaceInterfaceVariables(item.key, variables)] = replaceInterfaceVariables(item.value, variables);
+      if (input.auth?.type === 'bearer' && input.auth.token) headers.authorization = `Bearer ${replaceInterfaceVariables(input.auth.token, variables)}`;
+      if (input.auth?.type === 'basic') headers.authorization = `Basic ${Buffer.from(`${replaceInterfaceVariables(input.auth.username, variables)}:${replaceInterfaceVariables(input.auth.password, variables)}`).toString('base64')}`;
+      let body;
+      if (!['GET', 'DELETE'].includes(input.method) && input.body) {
+        body = replaceInterfaceVariables(input.body, variables);
+        if (input.bodyType === 'json') headers['content-type'] ||= 'application/json';
+        if (input.bodyType === 'form') {
+          headers['content-type'] ||= 'application/x-www-form-urlencoded';
+          try { body = new URLSearchParams(JSON.parse(body)).toString(); } catch { /* keep raw form body */ }
+        }
+      }
+      const started = Date.now();
+      const upstream = await fetch(target, { method: input.method, headers, body, redirect: 'manual' });
+      const responseBody = await upstream.text();
+      let parsedBody = null;
+      try { parsedBody = JSON.parse(responseBody); } catch { /* text response */ }
+      const assertions = evaluateInterfaceAssertions(input.assertions, upstream.status, responseBody, parsedBody);
+      return response.json({
+        status: upstream.status,
+        statusText: upstream.statusText,
+        duration: Date.now() - started,
+        headers: Object.fromEntries(upstream.headers.entries()),
+        body: responseBody,
+        json: parsedBody,
+        assertions
+      });
+    } catch (error) {
+      return next(error);
+    }
   });
 
   app.post('/api/environments', requireAuth, (request, response) => {

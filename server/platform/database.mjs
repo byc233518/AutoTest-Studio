@@ -319,6 +319,21 @@ export function createPlatformDatabase(filename, pathOptions = {}) {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS interface_tests (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      folder TEXT NOT NULL DEFAULT '',
+      method TEXT NOT NULL,
+      url TEXT NOT NULL,
+      query_json TEXT NOT NULL DEFAULT '[]',
+      headers_json TEXT NOT NULL DEFAULT '[]',
+      body_type TEXT NOT NULL DEFAULT 'json',
+      body TEXT NOT NULL DEFAULT '',
+      auth_json TEXT NOT NULL DEFAULT '{}',
+      assertions_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS test_plan_runs (
       id TEXT PRIMARY KEY,
       test_plan_id TEXT NOT NULL,
@@ -407,6 +422,19 @@ export function createPlatformDatabase(filename, pathOptions = {}) {
   } : row;
   const hydrateRunPath = (row) => row ? { ...row, report_path: resolvePath(row.report_path) } : row;
   const hydrateArtifactPath = (row) => row ? { ...row, file_path: resolvePath(row.file_path) } : row;
+  const parseJson = (value, fallback) => {
+    try { return JSON.parse(value || ''); } catch { return fallback; }
+  };
+  const hydrateInterfaceTest = (row) => row ? {
+    ...row,
+    query: parseJson(row.query_json, []),
+    headers: parseJson(row.headers_json, []),
+    auth: parseJson(row.auth_json, {}),
+    assertions: parseJson(row.assertions_json, []),
+    bodyType: row.body_type,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  } : row;
 
   return {
     raw: db,
@@ -931,6 +959,45 @@ export function createPlatformDatabase(filename, pathOptions = {}) {
           name
       `).all();
     },
+    getScenarioCatalogContext(environmentKey = '') {
+      const validDatasets = db.prepare(`
+        SELECT DISTINCT scenario_id FROM datasets WHERE validation_status = 'valid'
+      `).all().map((row) => row.scenario_id);
+      const recentRuns = db.prepare(`
+        SELECT scenario_id, id, status
+        FROM (
+          SELECT scenario_id, id, status,
+            ROW_NUMBER() OVER (PARTITION BY scenario_id ORDER BY created_at DESC, id DESC) AS position
+          FROM runs
+        )
+        WHERE position <= 10
+      `).all();
+      const latestPassed = db.prepare(`
+        SELECT scenario_id, id
+        FROM (
+          SELECT scenario_id, id,
+            ROW_NUMBER() OVER (PARTITION BY scenario_id ORDER BY finished_at DESC, created_at DESC, id DESC) AS position
+          FROM runs WHERE status = 'passed'
+        )
+        WHERE position = 1
+      `).all();
+      const quality = new Map();
+      for (const run of recentRuns) {
+        const item = quality.get(run.scenario_id) || { recentRuns: 0, passed: 0 };
+        if (!['queued', 'running'].includes(run.status)) {
+          item.recentRuns += 1;
+          if (run.status === 'passed') item.passed += 1;
+        }
+        quality.set(run.scenario_id, item);
+      }
+      for (const item of quality.values()) item.passRate = item.recentRuns ? Math.round(item.passed / item.recentRuns * 100) : 0;
+      return {
+        environmentAvailable: Boolean(environmentKey && db.prepare('SELECT 1 FROM environments WHERE key = ?').get(environmentKey)),
+        validDatasetScenarioIds: new Set(validDatasets),
+        latestPassedByScenario: new Map(latestPassed.map((row) => [row.scenario_id, row.id])),
+        quality
+      };
+    },
     getScenarioByKey(key) {
       return db.prepare('SELECT * FROM scenarios WHERE key = ?').get(key);
     },
@@ -1336,6 +1403,43 @@ export function createPlatformDatabase(filename, pathOptions = {}) {
     },
     deleteTestPlan(id) {
       return db.prepare('DELETE FROM test_plans WHERE id = ?').run(id).changes > 0;
+    },
+    listInterfaceTests() {
+      return db.prepare('SELECT * FROM interface_tests ORDER BY folder, name, created_at').all().map(hydrateInterfaceTest);
+    },
+    getInterfaceTestById(id) {
+      return hydrateInterfaceTest(db.prepare('SELECT * FROM interface_tests WHERE id = ?').get(id));
+    },
+    createInterfaceTest(input) {
+      const id = input.id || this.nextId('API');
+      const timestamp = now();
+      db.prepare(`
+        INSERT INTO interface_tests
+        (id, name, folder, method, url, query_json, headers_json, body_type, body, auth_json, assertions_json, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        id, input.name, input.folder || '', input.method, input.url,
+        JSON.stringify(input.query || []), JSON.stringify(input.headers || []), input.bodyType || 'json',
+        input.body || '', JSON.stringify(input.auth || {}), JSON.stringify(input.assertions || []), timestamp, timestamp
+      );
+      return this.getInterfaceTestById(id);
+    },
+    updateInterfaceTest(id, input) {
+      const current = this.getInterfaceTestById(id);
+      if (!current) return null;
+      db.prepare(`
+        UPDATE interface_tests
+        SET name = ?, folder = ?, method = ?, url = ?, query_json = ?, headers_json = ?, body_type = ?, body = ?, auth_json = ?, assertions_json = ?, updated_at = ?
+        WHERE id = ?
+      `).run(
+        input.name ?? current.name, input.folder ?? current.folder, input.method ?? current.method, input.url ?? current.url,
+        JSON.stringify(input.query ?? current.query), JSON.stringify(input.headers ?? current.headers), input.bodyType ?? current.bodyType,
+        input.body ?? current.body, JSON.stringify(input.auth ?? current.auth), JSON.stringify(input.assertions ?? current.assertions), now(), id
+      );
+      return this.getInterfaceTestById(id);
+    },
+    deleteInterfaceTest(id) {
+      return db.prepare('DELETE FROM interface_tests WHERE id = ?').run(id).changes > 0;
     },
     getTestPlanById(id) {
       return db.prepare('SELECT * FROM test_plans WHERE id = ?').get(id);

@@ -94,7 +94,7 @@
 
         <el-table
           ref="tableRef"
-          :data="filtered"
+          :data="pagedFiltered"
           :row-key="scenarioIdentity"
           height="calc(100vh - 278px)"
           size="small"
@@ -134,6 +134,15 @@
             </template>
           </el-table-column>
         </el-table>
+        <div class="table-pagination" v-if="filtered.length > pageSize">
+          <el-pagination
+            v-model:current-page="currentPage"
+            :page-size="pageSize"
+            layout="total, prev, pager, next"
+            :total="filtered.length"
+            @current-change="handlePageChange"
+          />
+        </div>
       </el-card>
     </div>
 
@@ -177,6 +186,8 @@ const selectedId = ref('all');
 const selectedRows = ref([]);
 const deleting = ref(false);
 const latestBatchRun = ref(null);
+const pageSize = 100;
+const currentPage = ref(1);
 
 const completed = computed(() => store.runs.filter((run) => ['passed', 'failed'].includes(run.status)));
 const passRate = computed(() => completed.value.length
@@ -205,10 +216,11 @@ const filtered = computed(() => filterScenariosByTree(visibleScenarios.value, {
   scenarioIds: selectedNode.value?.scenarioIds,
   keyword: keyword.value
 }).filter((scenario) => statusFilter.value === 'all' || readinessKey(scenario) === statusFilter.value));
+const pagedFiltered = computed(() => filtered.value.slice((currentPage.value - 1) * pageSize, currentPage.value * pageSize));
 const selectedCount = computed(() => selectedRows.value.length);
 const selectedIdentitySet = computed(() => new Set(selectedRows.value.map(scenarioIdentity)));
-const allFilteredSelected = computed(() => filtered.value.length > 0
-  && filtered.value.every((item) => selectedIdentitySet.value.has(scenarioIdentity(item))));
+const allFilteredSelected = computed(() => pagedFiltered.value.length > 0
+  && pagedFiltered.value.every((item) => selectedIdentitySet.value.has(scenarioIdentity(item))));
 const projectIdentity = computed(() => JSON.stringify({
   id: store.project?.id || '',
   key: store.project?.key || '',
@@ -224,6 +236,7 @@ function scenarioIdentity(row) {
 
 function selectNode(node) {
   selectedId.value = node.id;
+  currentPage.value = 1;
 }
 
 function readinessKey(row) {
@@ -264,15 +277,26 @@ async function toggleArchive(row) {
 
 watch(statusFilter, () => {
   selectedId.value = 'all';
+  currentPage.value = 1;
   clearSelection();
 });
+watch(keyword, () => { currentPage.value = 1; });
+watch(() => filtered.value.length, (length) => {
+  const maxPage = Math.max(1, Math.ceil(length / pageSize));
+  if (currentPage.value > maxPage) currentPage.value = maxPage;
+});
+
+function handlePageChange(page) {
+  currentPage.value = page;
+  clearSelection();
+}
 
 function handleSelectionChange(rows) {
   selectedRows.value = rows;
 }
 
 function selectAllFiltered() {
-  for (const row of filtered.value) tableRef.value?.toggleRowSelection(row, true);
+  for (const row of pagedFiltered.value) tableRef.value?.toggleRowSelection(row, true);
 }
 
 function clearSelection() {
@@ -440,6 +464,7 @@ async function handleStarted(run) {
 watch(projectIdentity, (next, previous) => {
   if (!previous || next === previous) return;
   selectedId.value = 'all';
+  currentPage.value = 1;
   keyword.value = '';
   statusFilter.value = 'all';
   latestBatchRun.value = null;
@@ -464,6 +489,7 @@ watch(projectIdentity, (next, previous) => {
 .directory-node small { color: var(--el-text-color-secondary); font-size: 11px; }
 .cases-card :deep(.el-card__header) { padding: 11px 14px; }
 .cases-card :deep(.el-card__body) { padding: 0 14px 12px; }
+.table-pagination { display: flex; justify-content: flex-end; padding: 10px 0 0; }
 .compact-header { min-height: 48px; gap: 16px; }
 .heading-copy { min-width: 0; }
 .heading-line { gap: 8px; }

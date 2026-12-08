@@ -125,6 +125,22 @@
             </el-descriptions-item>
           </el-descriptions>
         </section>
+
+        <el-divider />
+
+        <section class="settings-section">
+          <div class="section-heading">
+            <strong>{{ t('settings.about') }}</strong>
+            <span>{{ t('settings.aboutHint') }}</span>
+          </div>
+          <el-descriptions :column="1" border size="small">
+            <el-descriptions-item :label="t('settings.productName')">AutoTest Studio</el-descriptions-item>
+            <el-descriptions-item :label="t('settings.version')">{{ appVersion || '-' }}</el-descriptions-item>
+            <el-descriptions-item :label="t('settings.productDescription')">
+              {{ t('settings.productDescriptionText') }}
+            </el-descriptions-item>
+          </el-descriptions>
+        </section>
       </el-form>
     </el-card>
   </div>
@@ -146,6 +162,7 @@ const loading = ref(false);
 const saving = ref(false);
 const detectingBrowsers = ref(false);
 const desktopProject = ref(null);
+const appVersion = ref('');
 const form = reactive({ testingUnit: '', testerName: '', reportSignature: '', browserChannel: 'auto' });
 const browserStatus = reactive({ browsers: [], resolvedChannel: '', ready: false, message: '' });
 
@@ -169,11 +186,15 @@ const browserOptions = computed(() => [
 onMounted(async () => {
   loading.value = true;
   try {
-    const tasks = [api('/api/settings/general'), api('/api/settings/browser-status')];
-    if (window.autotestDesktop) tasks.push(window.autotestDesktop.currentProject());
-    const [settings, status, project] = await Promise.all(tasks);
+    const [settings, status, health, project] = await Promise.all([
+      api('/api/settings/general'),
+      api('/api/settings/browser-status'),
+      api('/api/health'),
+      window.autotestDesktop ? window.autotestDesktop.currentProject() : Promise.resolve(null)
+    ]);
     Object.assign(form, settings || {});
     Object.assign(browserStatus, status || {});
+    appVersion.value = health?.version || '';
     desktopProject.value = project || null;
   } catch (error) {
     ElMessage.error(error.message || t('settings.loadFailed'));
